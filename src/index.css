@@ -1,0 +1,239 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /*
+   * Dark is the design baseline; the values below are the VideoVault brand
+   * colors. `.light` overrides only what has to change so a single Tailwind
+   * class (`bg-surface`, `text-foreground`, …) is correct in both themes.
+   */
+  :root,
+  .dark {
+    --vv-background: 15 23 42; /* #0F172A */
+    --vv-background-deep: 11 18 36;
+    --vv-surface: 30 41 59; /* #1E293B */
+    --vv-surface-raised: 39 51 71;
+    --vv-card: 30 41 59;
+    --vv-foreground: 248 250 252; /* #F8FAFC */
+    --vv-muted: 51 65 85;
+    --vv-muted-foreground: 148 163 184;
+    --vv-border: 51 65 85;
+    --vv-primary: 37 99 235; /* #2563EB */
+    --vv-primary-hover: 29 78 216;
+    --vv-primary-foreground: 248 250 252;
+    --vv-success: 34 197 94; /* #22C55E */
+    --vv-success-foreground: 5 46 22;
+    --vv-danger: 239 68 68; /* #EF4444 */
+    --vv-danger-foreground: 254 242 242;
+    --vv-warning: 245 158 11;
+    --vv-warning-foreground: 69 26 3;
+    --vv-accent: 56 189 248; /* #38BDF8 */
+    --vv-accent-foreground: 15 23 42;
+    --vv-ring: 37 99 235;
+    --vv-glow-primary: 37 99 235;
+    --vv-glow-accent: 56 189 248;
+
+    --vv-glass-bg: 255 255 255;
+    --vv-glass-bg-opacity: 0.04;
+    --vv-glass-border: 255 255 255;
+    --vv-glass-border-opacity: 0.08;
+    --vv-scrollbar: 71 85 105;
+  }
+
+  .light {
+    --vv-background: 241 245 249;
+    --vv-background-deep: 226 232 240;
+    --vv-surface: 255 255 255;
+    --vv-surface-raised: 248 250 252;
+    --vv-card: 255 255 255;
+    --vv-foreground: 15 23 42;
+    --vv-muted: 226 232 240;
+    --vv-muted-foreground: 71 85 105;
+    --vv-border: 203 213 225;
+    --vv-primary: 37 99 235;
+    --vv-primary-hover: 29 78 216;
+    --vv-primary-foreground: 248 250 252;
+    --vv-success: 22 163 74;
+    --vv-success-foreground: 240 253 244;
+    --vv-danger: 220 38 38;
+    --vv-danger-foreground: 254 242 242;
+    --vv-warning: 217 119 6;
+    --vv-warning-foreground: 255 251 235;
+    --vv-accent: 2 132 199;
+    --vv-accent-foreground: 248 250 252;
+    --vv-ring: 37 99 235;
+    --vv-glow-primary: 37 99 235;
+    --vv-glow-accent: 14 165 233;
+
+    --vv-glass-bg: 255 255 255;
+    --vv-glass-bg-opacity: 0.72;
+    --vv-glass-border: 15 23 42;
+    --vv-glass-border-opacity: 0.08;
+    --vv-scrollbar: 148 163 184;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    font-feature-settings:
+      "cv02" 1,
+      "cv03" 1,
+      "cv04" 1;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply font-display tracking-tight;
+  }
+
+  /* Chrome's default focus ring is square and clashes with the rounded surfaces. */
+  :focus-visible {
+    @apply outline-none ring-2 ring-ring/70 ring-offset-2 ring-offset-background;
+  }
+
+  ::selection {
+    background-color: rgb(var(--vv-primary) / 0.35);
+  }
+
+  /* A desktop app should never show a text caret over its chrome. */
+  button,
+  [role="button"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+@layer components {
+  /* Frosted panel: the base surface for every card, sidebar and dialog. */
+  .glass {
+    background-color: rgb(var(--vv-glass-bg) / var(--vv-glass-bg-opacity));
+    border: 1px solid rgb(var(--vv-glass-border) / var(--vv-glass-border-opacity));
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    backdrop-filter: blur(16px) saturate(140%);
+  }
+
+  .glass-strong {
+    background-color: rgb(var(--vv-surface) / 0.85);
+    border: 1px solid rgb(var(--vv-glass-border) / calc(var(--vv-glass-border-opacity) * 1.5));
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    backdrop-filter: blur(28px) saturate(160%);
+  }
+
+  .glass-panel {
+    @apply glass rounded-xl shadow-glass;
+  }
+
+  /* One-pixel highlight along the top edge, the trick that makes glass read as
+     glass rather than as flat translucency. */
+  .glass-sheen {
+    position: relative;
+  }
+  .glass-sheen::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgb(var(--vv-glass-border) / calc(var(--vv-glass-border-opacity) * 3)),
+      transparent
+    );
+    pointer-events: none;
+  }
+
+  .app-gradient {
+    background-image: theme("backgroundImage.app-gradient");
+  }
+
+  .skeleton-shimmer {
+    background-image: linear-gradient(
+      90deg,
+      rgb(var(--vv-muted) / 0.35) 25%,
+      rgb(var(--vv-muted) / 0.65) 37%,
+      rgb(var(--vv-muted) / 0.35) 63%
+    );
+    background-size: 200% 100%;
+    @apply animate-shimmer;
+  }
+
+  .text-gradient {
+    @apply bg-gradient-to-r from-accent via-foreground to-primary bg-clip-text text-transparent;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--vv-scrollbar) / 0.6) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background-color: rgb(var(--vv-scrollbar) / 0.5);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(var(--vv-scrollbar) / 0.8);
+  }
+
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Applied to the header strip so the whole window can be dragged. */
+  .drag-region {
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  .no-drag {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+
+  .line-clamp-2-safe {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
