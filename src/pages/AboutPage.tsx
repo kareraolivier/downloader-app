@@ -1,12 +1,24 @@
 import { useEffect, useState } from "react";
 import { getName, getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { arch, platform, version as osVersion } from "@tauri-apps/plugin-os";
-import { ExternalLink, Github, Mail, Scale, ShieldCheck, User, Vault } from "lucide-react";
+import {
+  ExternalLink,
+  Github,
+  Heart,
+  Mail,
+  RefreshCw,
+  Scale,
+  ShieldCheck,
+  User,
+  Vault,
+} from "lucide-react";
+import { toast } from "sonner";
 
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { announceUpdate, checkForAppUpdate } from "@/hooks/useAppUpdater";
 import { useDependencyStatus } from "@/hooks/useDependencyStatus";
 import { isDesktopRuntime } from "@/services/tauri";
 import {
@@ -15,7 +27,9 @@ import {
   AUTHOR_EMAIL,
   AUTHOR_GITHUB,
   AUTHOR_NAME,
+  RELEASES_URL,
   REPOSITORY_URL,
+  SUPPORT_URL,
   YTDLP_SUPPORTED_SITES_URL,
 } from "@/utils/constants";
 
@@ -40,7 +54,31 @@ interface AppFacts {
 
 export function AboutPage() {
   const [facts, setFacts] = useState<AppFacts | null>(null);
+  const [checking, setChecking] = useState(false);
   const dependencies = useDependencyStatus();
+
+  const onCheckForUpdates = async () => {
+    setChecking(true);
+    const result = await checkForAppUpdate();
+    setChecking(false);
+    switch (result.kind) {
+      case "available":
+        announceUpdate(result.update);
+        break;
+      case "up-to-date":
+        toast.success("VideoVault is up to date");
+        break;
+      case "unavailable":
+        toast("Automatic updates are not set up in this build", {
+          description: "Download the latest version from the releases page.",
+          action: { label: "Open", onClick: () => window.open(RELEASES_URL, "_blank") },
+        });
+        break;
+      case "error":
+        toast.error("Could not check for updates", { description: result.message });
+        break;
+    }
+  };
 
   useEffect(() => {
     if (!isDesktopRuntime()) return;
@@ -108,10 +146,39 @@ export function AboutPage() {
               Source code
             </a>
           </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void onCheckForUpdates()}
+            loading={checking}
+            disabled={!isDesktopRuntime()}
+          >
+            <RefreshCw />
+            Check for updates
+          </Button>
           <Button asChild variant="ghost" size="sm">
             <a href={YTDLP_SUPPORTED_SITES_URL} target="_blank" rel="noreferrer">
               <ExternalLink />
               Supported sites
+            </a>
+          </Button>
+        </div>
+      </section>
+
+      <section className="glass-panel p-5">
+        <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+          <Heart className="size-4 text-accent" />
+          Support {APP_NAME}
+        </h2>
+        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="max-w-prose text-sm text-muted-foreground">
+            {APP_NAME} is free and open source, with no ads or tracking. If it saves you time, a
+            donation pays for code signing and keeps updates coming.
+          </p>
+          <Button asChild size="sm" className="shrink-0">
+            <a href={SUPPORT_URL} target="_blank" rel="noreferrer">
+              <Heart />
+              Donate
             </a>
           </Button>
         </div>

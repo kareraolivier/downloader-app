@@ -7,6 +7,25 @@ site actually offers, then download exactly the quality, container and audio for
 Nothing is uploaded anywhere. There is no account, no telemetry and no cloud component — the app
 talks to the site you asked for and to your own filesystem.
 
+## Download
+
+**[Get the latest release](https://github.com/kareraolivier/downloader-app/releases/latest)**:
+
+| Platform | File                                                              |
+| -------- | ----------------------------------------------------------------- |
+| Windows  | `VideoVault_x.y.z_x64-setup.exe` (or the `.msi`)                  |
+| macOS    | `…_aarch64.dmg` for Apple silicon, `…_x64.dmg` for Intel Macs     |
+| Linux    | `.AppImage` (any distro), `.deb` (Debian/Ubuntu), `.rpm` (Fedora) |
+
+The installers are not code-signed yet, so the first launch shows a warning:
+
+- **macOS**: "VideoVault cannot be opened because Apple cannot check it for malicious software".
+  Click **Done**, open **System Settings → Privacy & Security**, scroll down to the VideoVault
+  message and click **Open Anyway**, then confirm. You only do this once.
+- **Windows**: "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+VideoVault is free. If it is useful to you, please consider [supporting it](#support).
+
 ---
 
 ## Table of contents
@@ -20,9 +39,11 @@ talks to the site you asked for and to your own filesystem.
 - [Packaging](#packaging)
 - [Continuous integration](#continuous-integration)
 - [Auto-update](#auto-update)
+- [Versioning and releases](#versioning-and-releases)
 - [Security model](#security-model)
 - [Configuration and data locations](#configuration-and-data-locations)
 - [Troubleshooting](#troubleshooting)
+- [Support](#support)
 - [License and responsible use](#license-and-responsible-use)
 
 ---
@@ -154,8 +175,8 @@ versions are in use.
 ## Install
 
 ```bash
-git clone https://github.com/videovault/videovault.git
-cd videovault/app
+git clone https://github.com/kareraolivier/downloader-app.git
+cd downloader-app
 npm install
 ```
 
@@ -242,22 +263,48 @@ credentials in the environment; see the release workflow for the variable names.
 
 ## Auto-update
 
-The updater plugin is wired but inert until a signing key exists. `src-tauri/src/lib.rs` only
-registers the plugin when `plugins.updater.pubkey` is non-empty, because the plugin refuses to
-initialize without one and would otherwise take the whole app down.
+When **Check for VideoVault updates** is on (Settings → System), the app asks
+`https://github.com/kareraolivier/downloader-app/releases/latest/download/latest.json` for a newer
+version at startup and offers **Install and restart**. The About page has a manual **Check for
+updates** button.
 
-To enable updates:
+Updates are signed, and the updater stays switched off until a signing key exists:
+`src-tauri/src/lib.rs` only registers the plugin when `plugins.updater.pubkey` is set. To turn it
+on (once):
 
-1. Generate a key pair: `npm run tauri signer generate -- -w ~/.tauri/videovault.key`
-2. Put the public key in `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
-3. Add `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to your repository
-   secrets so the release workflow can sign the bundles and emit `latest.json`.
-4. Point `plugins.updater.endpoints` at wherever you publish `latest.json`.
+1. Generate a key pair, choosing a password when asked:
+   `npm run tauri signer generate -- -w ~/.tauri/videovault.key`
+2. Put the **public** key (`~/.tauri/videovault.key.pub`) in `plugins.updater.pubkey` in
+   `src-tauri/tauri.conf.json` and commit it.
+3. In GitHub → Settings → Secrets and variables → Actions, add `TAURI_SIGNING_PRIVATE_KEY` (the
+   contents of `~/.tauri/videovault.key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+From then on the release workflow adds `src-tauri/tauri.updater.conf.json`, which signs the
+bundles and publishes `latest.json`. Keep the private key safe and backed up: if you lose it,
+installed copies can no longer be updated automatically.
 
 Users can turn update checks off in **Settings → System**. Updating yt-dlp is separate: the app's
 own copy in `{app data}/videovault/bin` is checked in the background at most every 12 hours, and
 **Settings → Dependencies → Update yt-dlp** forces a check. That copy takes precedence over
 Homebrew/apt/winget installs; a binary path set explicitly in Settings wins over both.
+
+## Versioning and releases
+
+Versions follow [Semantic Versioning](https://semver.org): **PATCH** (0.2.1) for fixes, **MINOR**
+(0.3.0) for new features, **MAJOR** (1.0.0) for changes that break saved settings or data. The
+version lives in `package.json`; `tauri.conf.json` reads it from there and the release script
+keeps `src-tauri/Cargo.toml` in step.
+
+To release:
+
+1. Under `## [Unreleased]` in `CHANGELOG.md`, describe what changed. Rename that heading to
+   `## [x.y.z] - YYYY-MM-DD`, add a new empty `## [Unreleased]` above it, and commit.
+2. `npm run release -- x.y.z`. This checks that the working tree is clean and the changelog entry
+   exists, bumps the version, runs the tests, then commits and tags `vx.y.z`.
+3. `git push && git push origin vx.y.z`. GitHub Actions builds every installer into a **draft**
+   release, with that changelog section as its notes.
+4. On the [Releases page](https://github.com/kareraolivier/downloader-app/releases), check the files
+   and press **Publish release**. Users with auto-update on get it at their next launch.
 
 ## Security model
 
@@ -305,6 +352,13 @@ Network at it.
 
 **Progress looks stuck at 100%.** The download is finished but ffmpeg is still muxing or embedding;
 the stage line under the progress bar says which.
+
+## Support
+
+VideoVault is free and open source. If you'd like to help, you can
+[sponsor the project on GitHub](https://github.com/sponsors/kareraolivier). Donations pay for code
+signing (so the install warnings go away) and keep updates coming. Bug reports and pull requests
+are just as welcome.
 
 ## License and responsible use
 

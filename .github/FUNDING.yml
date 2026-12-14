@@ -1,0 +1,7 @@
+# Adds the "Sponsor" button to the GitHub repository page.
+# GitHub Sponsors needs a one-time sign-up at https://github.com/sponsors.
+github: [kareraolivier]
+# Uncomment and fill in any other platforms you use:
+# ko_fi: your-ko-fi-name
+# buy_me_a_coffee: your-name
+# custom: ["https://paypal.me/your-name"]

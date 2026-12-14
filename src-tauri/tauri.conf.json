@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "VideoVault",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "com.videovault.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -62,7 +62,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/videovault/videovault/releases/latest/download/latest.json"
+        "https://github.com/kareraolivier/downloader-app/releases/latest/download/latest.json"
       ],
       "pubkey": "",
       "windows": {

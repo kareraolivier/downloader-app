@@ -5,6 +5,7 @@ import { ClipboardPrompt } from "@/components/ClipboardPrompt";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useAppUpdater } from "@/hooks/useAppUpdater";
 import { useClipboardDetection } from "@/hooks/useClipboardDetection";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useSettingsStore } from "@/stores/useSettingsStore";
@@ -20,6 +21,7 @@ export function AppLayout() {
 
   useKeyboardShortcuts();
   useClipboardDetection(loaded);
+  useAppUpdater();
 
   useEffect(() => {
     void loadSettings();

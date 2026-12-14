@@ -30,6 +30,9 @@ export const FILENAME_TEMPLATE_PRESETS: Array<{ label: string; value: string }> 
 ];
 
 export const REPOSITORY_URL = "https://github.com/kareraolivier/downloader-app";
+export const RELEASES_URL = `${REPOSITORY_URL}/releases`;
+/** Where donations go; also listed in `.github/FUNDING.yml`. */
+export const SUPPORT_URL = "https://github.com/sponsors/kareraolivier";
 export const AUTHOR_NAME = "Olivier Karera";
 export const AUTHOR_GITHUB = "https://github.com/kareraolivier";
 export const AUTHOR_EMAIL = "kareraolivier@gmail.com";
