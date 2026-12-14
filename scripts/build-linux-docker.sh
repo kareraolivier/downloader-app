@@ -37,17 +37,27 @@ docker run --rm --platform "linux/$ARCH" \
   -v "$APP_DIR:/src:ro" \
   -v "$OUT_DIR:/out" \
   -v "videovault-cargo-$ARCH:/root/.cargo/registry" \
+  -v "videovault-target-$ARCH:/build/src-tauri/target" \
   -e APPIMAGE_EXTRACT_AND_RUN=1 \
   -e NO_STRIP=true \
   "$IMAGE" bash -euo pipefail -c '
     mkdir -p /build
-    tar -C /src --exclude=node_modules --exclude=src-tauri/target \
+    tar -C /src --exclude=node_modules --exclude=src-tauri/target --exclude=.git \
         --exclude=dist --exclude="dist-linux" -cf - . | tar -C /build -xf -
     cd /build
     npm ci --no-audit --no-fund
-    npm run tauri build -- --bundles deb,rpm,appimage
-    find src-tauri/target/release/bundle \( -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" \) \
-      -exec cp {} /out/ \;
+    rm -rf src-tauri/target/release/bundle
+    npm run tauri build -- --bundles deb,rpm
+    find src-tauri/target/release/bundle \( -name "*.deb" -o -name "*.rpm" \) -exec cp {} /out/ \;
+
+    # linuxdeploy (AppImage) is the fragile step, notably under emulation;
+    # a failure here must not cost the .deb and .rpm above.
+    if npm run tauri build -- --bundles appimage --verbose > /out/appimage-build.log 2>&1; then
+      find src-tauri/target/release/bundle -name "*.AppImage" -exec cp {} /out/ \;
+      rm -f /out/appimage-build.log
+    else
+      echo "AppImage failed; see appimage-build.log" >&2
+    fi
     ls -la /out
   '
 
