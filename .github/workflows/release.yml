@@ -99,6 +99,34 @@ jobs:
             echo "RELEASE_NOTES_EOF"
           } >> "$GITHUB_OUTPUT"
 
+      # Tauri tries to import APPLE_CERTIFICATE whenever the variable exists, even
+      # empty, and fails. So the Apple values are passed on only when they are set;
+      # otherwise the app is ad-hoc signed ("signingIdentity": "-").
+      - name: Enable macOS signing when its secrets exist
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No Apple certificate secret: building with ad-hoc signing."
+            exit 0
+          fi
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!name}" ]; then
+              {
+                echo "$name<<__VV_EOF__"
+                printf '%s\n' "${!name}"
+                echo "__VV_EOF__"
+              } >> "$GITHUB_ENV"
+            fi
+          done
+
       - name: Build and publish bundles
         id: tauri
         uses: tauri-apps/tauri-action@v0
@@ -108,13 +136,7 @@ jobs:
           # signatures or latest.json are produced.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS notarization and signing (optional).
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # macOS signing comes from the previous step, only when its secrets exist.
         with:
           tagName: ${{ github.event.inputs.version || github.ref_name }}
           releaseName: "VideoVault ${{ github.event.inputs.version || github.ref_name }}"
