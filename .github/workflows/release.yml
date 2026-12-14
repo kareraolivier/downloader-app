@@ -100,6 +100,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build and publish bundles
+        id: tauri
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -140,3 +141,13 @@ jobs:
           includeUpdaterJson: true
           # Signed updater bundles and latest.json, once the signing key secret exists.
           args: ${{ matrix.args }} ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+
+      # The website links to releases/latest/download/<fixed name>, so each
+      # installer is also uploaded under a name without the version.
+      - name: Upload installers under fixed names for the website
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.tauri.outputs.releaseId }}
+          ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: node scripts/upload-stable-assets.mjs
