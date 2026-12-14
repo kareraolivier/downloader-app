@@ -3,6 +3,7 @@
 use tauri::AppHandle;
 
 use crate::models::{DownloadOptions, DownloadProgress, VideoMetadataInput};
+use crate::state::download_manager::EnqueueRequest;
 use crate::state::DownloadManager;
 
 use super::{to_message, CommandResult};
@@ -25,6 +26,37 @@ pub fn start_download(
         metadata.unwrap_or_default(),
     )
     .map_err(to_message)
+}
+
+/// Outcome of one item of [`start_downloads`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StartResult {
+    pub url: String,
+    pub id: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Queues many downloads in one call (playlists, batches). Items fail
+/// individually; the rest are still queued.
+#[tauri::command]
+pub fn start_downloads(app: AppHandle, items: Vec<EnqueueRequest>) -> Vec<StartResult> {
+    let urls: Vec<String> = items.iter().map(|item| item.url.clone()).collect();
+    DownloadManager::enqueue_many(&app, items)
+        .into_iter()
+        .zip(urls)
+        .map(|(result, url)| match result {
+            Ok(id) => StartResult {
+                url,
+                id: Some(id),
+                error: None,
+            },
+            Err(error) => StartResult {
+                url,
+                id: None,
+                error: Some(to_message(error)),
+            },
+        })
+        .collect()
 }
 
 /// Stops the yt-dlp process but keeps the partial file for a later resume.

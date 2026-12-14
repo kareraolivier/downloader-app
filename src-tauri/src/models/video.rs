@@ -65,6 +65,93 @@ pub struct VideoInfo {
     /// Set when the URL resolved to a playlist.
     pub playlist_title: Option<String>,
     pub playlist_count: Option<u64>,
+    /// Every video of the playlist, when the URL points at one. Each entry is
+    /// queued as its own download.
+    pub playlist_entries: Vec<PlaylistEntry>,
+}
+
+/// One video of a playlist, from a flat (`--flat-playlist`) listing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+    pub uploader: Option<String>,
+}
+
+/// Result of listing a playlist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaylistExpansion {
+    pub title: Option<String>,
+    pub entries: Vec<PlaylistEntry>,
+}
+
+/// Placeholder titles YouTube keeps in lists for videos that cannot be played.
+const UNAVAILABLE_TITLES: [&str; 3] = ["[Private video]", "[Deleted video]", "[Unavailable video]"];
+
+impl PlaylistExpansion {
+    /// Reads `yt-dlp -J --flat-playlist` output.
+    ///
+    /// Nested playlists (a channel's Videos/Shorts tabs) are skipped: an empty
+    /// result tells the caller to fall back to one yt-dlp run over the whole URL.
+    pub fn from_flat_json(root: &Value) -> Self {
+        let is_list = matches!(
+            root.get("_type").and_then(Value::as_str),
+            Some("playlist") | Some("multi_video")
+        );
+        if !is_list {
+            return Self::default();
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let entries = root
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(PlaylistEntry::from_flat_json)
+                    .filter(|entry| seen.insert(entry.url.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Self {
+            title: as_string(root.get("title")),
+            entries,
+        }
+    }
+}
+
+impl PlaylistEntry {
+    fn from_flat_json(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        if obj.get("_type").and_then(Value::as_str) == Some("playlist") {
+            return None;
+        }
+        // Channel tabs and nested lists come back as YoutubeTab URL entries.
+        if obj.get("ie_key").and_then(Value::as_str) == Some("YoutubeTab") {
+            return None;
+        }
+        let url = as_string(obj.get("webpage_url")).or_else(|| as_string(obj.get("url")))?;
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        let title = as_string(obj.get("title")).unwrap_or_else(|| url.clone());
+        if UNAVAILABLE_TITLES.contains(&title.as_str()) {
+            return None;
+        }
+        Some(Self {
+            id: as_string(obj.get("id")).unwrap_or_default(),
+            title,
+            duration: as_f64(obj.get("duration")),
+            thumbnail: best_thumbnail(obj),
+            uploader: as_string(obj.get("uploader")).or_else(|| as_string(obj.get("channel"))),
+            url,
+        })
+    }
 }
 
 fn as_string(value: Option<&Value>) -> Option<String> {
@@ -141,9 +228,7 @@ impl VideoFormat {
         let quality_label = if is_audio_only {
             match abr {
                 Some(rate) => format!("{}kbps audio", rate.round() as u64),
-                None => format_note
-                    .clone()
-                    .unwrap_or_else(|| "audio".to_string()),
+                None => format_note.clone().unwrap_or_else(|| "audio".to_string()),
             }
         } else if let Some(h) = height {
             match fps {
@@ -290,10 +375,7 @@ impl VideoInfo {
             description: as_string(obj.get("description")),
             view_count: as_u64(obj.get("view_count")),
             like_count: as_u64(obj.get("like_count")),
-            is_live: obj
-                .get("is_live")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            is_live: obj.get("is_live").and_then(Value::as_bool).unwrap_or(false),
             formats,
             subtitles,
             chapters,
@@ -303,6 +385,7 @@ impl VideoInfo {
             available_qualities,
             playlist_title,
             playlist_count,
+            playlist_entries: Vec::new(),
         }
     }
 }
@@ -312,7 +395,10 @@ fn collect_subtitles(value: Option<&Value>, auto: bool, out: &mut Vec<SubtitleTr
         return;
     };
     for (lang, tracks) in map {
-        if out.iter().any(|t| t.lang == *lang && t.auto_generated == auto) {
+        if out
+            .iter()
+            .any(|t| t.lang == *lang && t.auto_generated == auto)
+        {
             continue;
         }
         let first = tracks.as_array().and_then(|a| a.first());
@@ -427,7 +513,57 @@ mod tests {
             "automatic_captions": { "fr": [{ "ext": "vtt" }] }
         }));
         assert_eq!(info.subtitles.len(), 2);
-        assert!(info.subtitles.iter().any(|s| s.lang == "en" && !s.auto_generated));
-        assert!(info.subtitles.iter().any(|s| s.lang == "fr" && s.auto_generated));
+        assert!(info
+            .subtitles
+            .iter()
+            .any(|s| s.lang == "en" && !s.auto_generated));
+        assert!(info
+            .subtitles
+            .iter()
+            .any(|s| s.lang == "fr" && s.auto_generated));
+    }
+
+    #[test]
+    fn flat_playlist_lists_playable_videos_once() {
+        let expansion = PlaylistExpansion::from_flat_json(&json!({
+            "_type": "playlist",
+            "title": "Mix",
+            "entries": [
+                {
+                    "_type": "url", "ie_key": "Youtube", "id": "a",
+                    "url": "https://www.youtube.com/watch?v=a", "title": "A", "duration": 61,
+                    "uploader": "Someone",
+                    "thumbnails": [{ "url": "https://i.ytimg.com/a.jpg", "width": 336 }]
+                },
+                { "_type": "url", "id": "b", "url": "https://www.youtube.com/watch?v=b", "title": "[Private video]" },
+                { "_type": "url", "id": "a", "url": "https://www.youtube.com/watch?v=a", "title": "A again" },
+                { "_type": "url", "ie_key": "YoutubeTab", "url": "https://www.youtube.com/@x/videos" },
+                { "_type": "url", "id": "c", "url": "javascript:alert(1)" },
+                { "_type": "url", "id": "d", "url": "https://www.youtube.com/watch?v=d" }
+            ]
+        }));
+        assert_eq!(expansion.title.as_deref(), Some("Mix"));
+        assert_eq!(expansion.entries.len(), 2);
+        let first = &expansion.entries[0];
+        assert_eq!(first.url, "https://www.youtube.com/watch?v=a");
+        assert_eq!(first.title, "A");
+        assert_eq!(first.duration, Some(61.0));
+        assert_eq!(first.uploader.as_deref(), Some("Someone"));
+        assert_eq!(
+            first.thumbnail.as_deref(),
+            Some("https://i.ytimg.com/a.jpg")
+        );
+        // Missing titles fall back to the URL.
+        assert_eq!(
+            expansion.entries[1].title,
+            "https://www.youtube.com/watch?v=d"
+        );
+    }
+
+    #[test]
+    fn flat_listing_of_a_single_video_is_empty() {
+        let expansion = PlaylistExpansion::from_flat_json(&json!({ "id": "x", "title": "Video" }));
+        assert!(expansion.entries.is_empty());
+        assert!(expansion.title.is_none());
     }
 }

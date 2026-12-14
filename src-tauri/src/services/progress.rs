@@ -74,33 +74,31 @@ pub enum ParsedLine {
     /// The target file already existed and was skipped.
     AlreadyDownloaded(String),
     StageChange(DownloadStage),
-    PlaylistItem { index: u32, count: u32 },
+    PlaylistItem {
+        index: u32,
+        count: u32,
+    },
     Error(String),
     Nothing,
 }
 
 static PCT_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^\[download\]\s+(\d+(?:\.\d+)?)%").unwrap());
-static SIZE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\bof\s+(~\s*)?(\d+(?:\.\d+)?)\s*([KMGTP]?i?B)\b").unwrap()
-});
-static SPEED_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\bat\s+(\d+(?:\.\d+)?)\s*([KMGTP]?i?B)/s").unwrap()
-});
+static SIZE_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\bof\s+(~\s*)?(\d+(?:\.\d+)?)\s*([KMGTP]?i?B)\b").unwrap());
+static SPEED_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)\bat\s+(\d+(?:\.\d+)?)\s*([KMGTP]?i?B)/s").unwrap());
 static ETA_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\bETA\s+((?:\d+:)?\d+:\d+|\d+s?)\b").unwrap());
-static FRAG_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\(frag\s+(\d+)/(\d+)\)").unwrap());
+static FRAG_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\(frag\s+(\d+)/(\d+)\)").unwrap());
 /// Matches both `[download] Destination: path` and the post-processor variant
 /// `[VideoRemuxer] Remuxing video from mp4 to mkv; Destination: path`.
 static DESTINATION_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)^\[[^\]]+\].*?Destination:\s+(.+)$").unwrap());
-static MERGER_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)^\[Merger\]\s+Merging formats into\s+"(.+)"\s*$"#).unwrap()
-});
-static ALREADY_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^\[download\]\s+(.+?)\s+has already been downloaded").unwrap()
-});
+static MERGER_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?i)^\[Merger\]\s+Merging formats into\s+"(.+)"\s*$"#).unwrap());
+static ALREADY_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?i)^\[download\]\s+(.+?)\s+has already been downloaded").unwrap());
 static PLAYLIST_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^\[download\]\s+Downloading (?:item|video)\s+(\d+)\s+of\s+(\d+)").unwrap()
 });
@@ -231,14 +229,22 @@ fn parse_error(line: &str) -> Option<String> {
 }
 
 fn parse_stage(line: &str) -> Option<DownloadStage> {
-    let tag = line.strip_prefix('[')?.split(']').next()?.to_ascii_lowercase();
+    let tag = line
+        .strip_prefix('[')?
+        .split(']')
+        .next()?
+        .to_ascii_lowercase();
     let stage = match tag.as_str() {
         "merger" | "videoremuxer" | "videoconvertor" => DownloadStage::Merging,
         "extractaudio" => DownloadStage::ExtractingAudio,
-        "embedsubtitle" | "embedthumbnail" | "metadata" | "thumbnailsconvertor"
-        | "subtitlesconvertor" | "fixupm3u8" | "fixupm4a" | "movefiles" => {
-            DownloadStage::Embedding
-        }
+        "embedsubtitle"
+        | "embedthumbnail"
+        | "metadata"
+        | "thumbnailsconvertor"
+        | "subtitlesconvertor"
+        | "fixupm3u8"
+        | "fixupm4a"
+        | "movefiles" => DownloadStage::Embedding,
         "download" => DownloadStage::Downloading,
         "info" | "youtube" | "generic" => DownloadStage::Metadata,
         _ => return None,
@@ -392,7 +398,10 @@ mod tests {
 
     #[test]
     fn template_line_with_no_values_is_ignored() {
-        assert_eq!(parse_line("VVPROGRESS|NA|NA|NA|NA|NA|NA|NA"), ParsedLine::Nothing);
+        assert_eq!(
+            parse_line("VVPROGRESS|NA|NA|NA|NA|NA|NA|NA"),
+            ParsedLine::Nothing
+        );
     }
 
     #[test]
@@ -428,7 +437,10 @@ mod tests {
     fn detects_playlist_items_and_errors() {
         assert_eq!(
             parse_line("[download] Downloading item 2 of 10"),
-            ParsedLine::PlaylistItem { index: 2, count: 10 }
+            ParsedLine::PlaylistItem {
+                index: 2,
+                count: 10
+            }
         );
         assert_eq!(
             parse_line("ERROR: [youtube] abc: Video unavailable"),

@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use crate::services::{binaries, error::AppError, ffmpeg, security, ytdlp};
+use crate::services::{binaries, error::AppError, ffmpeg, security, ytdlp, ytdlp_install};
 use crate::state::{download_manager, AppState, DiskSpace};
 
 use super::{to_message, CommandResult};
@@ -25,6 +25,11 @@ pub struct DependencyStatus {
     pub ready: bool,
     /// True when ffmpeg is available; merging and audio extraction need it.
     pub can_merge: bool,
+    /// True when the yt-dlp in use is the copy VideoVault installs and updates.
+    pub ytdlp_managed: bool,
+    /// JavaScript runtime handed to yt-dlp for YouTube, e.g. `deno`.
+    pub js_runtime: Option<String>,
+    pub js_runtime_path: Option<String>,
 }
 
 /// Opens a downloaded file with the OS default application.
@@ -115,12 +120,16 @@ pub async fn check_dependencies(app: AppHandle) -> DependencyStatus {
         let ytdlp_path = ytdlp::resolve_binary(&settings).ok();
         let ffmpeg_path = ffmpeg::resolve_binary(&settings).ok();
 
-        let ytdlp_version = ytdlp_path.as_deref().and_then(|p| ytdlp::version(p).ok());
+        let ytdlp_version = ytdlp_path.as_deref().and_then(ytdlp::cached_version);
         let ffmpeg_version = ffmpeg_path.as_deref().and_then(|p| ffmpeg::version(p).ok());
+        let js_runtime = binaries::find_js_runtime();
 
         DependencyStatus {
             ready: ytdlp_path.is_some(),
             can_merge: ffmpeg_path.is_some(),
+            ytdlp_managed: ytdlp_path.as_deref().is_some_and(ytdlp_install::is_managed),
+            js_runtime: js_runtime.as_ref().map(|(name, _)| name.to_string()),
+            js_runtime_path: js_runtime.map(|(_, path)| path.display().to_string()),
             ytdlp: ytdlp_path.map(|p| p.display().to_string()),
             ffmpeg: ffmpeg_path.map(|p| p.display().to_string()),
             ytdlp_version,
@@ -135,19 +144,28 @@ pub async fn check_dependencies(app: AppHandle) -> DependencyStatus {
         ffmpeg_version: None,
         ready: false,
         can_merge: false,
+        ytdlp_managed: false,
+        js_runtime: None,
+        js_runtime_path: None,
     })
 }
 
-/// Runs `yt-dlp -U` and returns what yt-dlp reported.
+/// Installs or updates yt-dlp and returns a one-line summary.
 ///
-/// Package-manager installs (Homebrew, apt) refuse to self-update; their error is
-/// surfaced verbatim so the user knows to update through that manager instead.
+/// Normally that is VideoVault's own copy, which then takes precedence over
+/// Homebrew/apt/winget installs (those refuse `yt-dlp -U` and lag behind
+/// YouTube). A binary set explicitly in Settings is updated in place instead.
 #[tauri::command]
 pub async fn update_ytdlp(app: AppHandle) -> CommandResult<String> {
     let settings = app.state::<AppState>().settings();
     tauri::async_runtime::spawn_blocking(move || {
-        let binary = ytdlp::resolve_binary(&settings)?;
-        ytdlp::update_self(&binary)
+        if settings.ytdlp_path.is_some() {
+            let binary = ytdlp::resolve_binary(&settings)?;
+            if !ytdlp_install::is_managed(&binary) {
+                return ytdlp::update_self(&binary);
+            }
+        }
+        ytdlp_install::install_or_update()
     })
     .await
     .map_err(|e| format!("Update task failed: {e}"))?

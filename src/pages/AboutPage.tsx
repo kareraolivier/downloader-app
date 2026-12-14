@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getName, getTauriVersion, getVersion } from "@tauri-apps/api/app";
 import { arch, platform, version as osVersion } from "@tauri-apps/plugin-os";
-import { ExternalLink, Github, Scale, ShieldCheck, Vault } from "lucide-react";
+import { ExternalLink, Github, Mail, Scale, ShieldCheck, User, Vault } from "lucide-react";
 
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,9 @@ import { isDesktopRuntime } from "@/services/tauri";
 import {
   APP_NAME,
   APP_TAGLINE,
+  AUTHOR_EMAIL,
+  AUTHOR_GITHUB,
+  AUTHOR_NAME,
   REPOSITORY_URL,
   YTDLP_SUPPORTED_SITES_URL,
 } from "@/utils/constants";
@@ -111,6 +114,34 @@ export function AboutPage() {
               Supported sites
             </a>
           </Button>
+        </div>
+      </section>
+
+      <section className="glass-panel p-5">
+        <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+          <User className="size-4 text-accent" />
+          Author
+        </h2>
+        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-foreground">{AUTHOR_NAME}</p>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              Creator and maintainer of {APP_NAME}.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="secondary" size="sm">
+              <a href={AUTHOR_GITHUB} target="_blank" rel="noreferrer">
+                <Github />@{AUTHOR_GITHUB.replace("https://github.com/", "")}
+              </a>
+            </Button>
+            <Button asChild variant="ghost" size="sm">
+              <a href={`mailto:${AUTHOR_EMAIL}`}>
+                <Mail />
+                {AUTHOR_EMAIL}
+              </a>
+            </Button>
+          </div>
         </div>
       </section>
 

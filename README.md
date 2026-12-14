@@ -35,13 +35,19 @@ talks to the site you asked for and to your own filesystem.
 - **Full format control.** Quality up to 8K, container (MP4/MKV/WebM/MOV), audio-only extraction to
   MP3/M4A/AAC/Opus/Vorbis/FLAC/WAV, subtitle download or embedding, thumbnail and metadata
   embedding, ASCII-safe filenames and yt-dlp output templates.
-- **A real download queue.** Concurrency limits, pause and resume through partial files, cancel with
-  cleanup, automatic retries with backoff, and crash recovery for jobs that were running when the
-  app last closed.
+- **A real download queue.** Unlimited simultaneous downloads by default (or a limit you set), pause
+  and resume through partial files, cancel with cleanup, automatic retries with backoff, and crash
+  recovery for jobs that were running when the app last closed.
 - **Live progress.** Per-job percentage, speed, ETA, byte counts and pipeline stage (metadata,
   downloading, merging, extracting audio, embedding) streamed from the backend over Tauri events.
 - **Clipboard detection.** Copy a link anywhere and VideoVault offers to analyze it, once per link.
-- **Batch and playlists.** Paste many links at once, or expand a playlist, album or channel.
+- **Batch and playlists.** Paste many links at once. A playlist link (including a YouTube
+  `watch?v=…&list=…` link) is listed in full and every video is queued as its own download, in a
+  folder named after the playlist.
+- **yt-dlp that stays current.** VideoVault installs the official yt-dlp release into its app data
+  folder (checksum-verified) and updates it twice a day, because YouTube breaks old versions
+  within weeks. It also hands yt-dlp a JavaScript runtime (deno, Node.js or bun) for YouTube's
+  player challenges, even when the app is launched from Finder or the Start menu.
 - **History.** Searchable record of everything downloaded, with open/reveal actions and a flag when
   a file has since been moved or deleted.
 - **Desktop citizenship.** Native folder and file pickers, OS notifications, tray icon, system
@@ -111,30 +117,35 @@ Events (`src/services/events.ts`), emitted by `state::download_manager`:
 
 ## Prerequisites
 
-| Tool    | Version       | Why                                             |
-| ------- | ------------- | ----------------------------------------------- |
-| Node.js | 20 or newer   | Frontend build and tooling                      |
-| Rust    | stable, 1.77+ | Tauri backend                                   |
-| yt-dlp  | recent        | **Required.** Extraction and downloading        |
-| ffmpeg  | recent        | Strongly recommended: merging, audio extraction |
+| Tool    | Version       | Why                                                |
+| ------- | ------------- | -------------------------------------------------- |
+| Node.js | 20 or newer   | Frontend build and tooling                         |
+| Rust    | stable, 1.77+ | Tauri backend                                      |
+| yt-dlp  | —             | Installed and updated by the app automatically     |
+| ffmpeg  | recent        | Strongly recommended: merging, audio extraction    |
+| deno    | recent        | Recommended (or Node.js/bun): full YouTube formats |
 
 Platform toolchains for Tauri 2 (Xcode Command Line Tools on macOS, MSVC Build Tools + WebView2 on
 Windows, `libwebkit2gtk-4.1-dev` and friends on Linux) are documented at
 <https://tauri.app/start/prerequisites/>.
 
-Installing the external tools:
+Installing the external tools (yt-dlp itself needs no install):
 
 ```bash
 # macOS
-brew install yt-dlp ffmpeg
+brew install ffmpeg deno
 
 # Windows
-winget install yt-dlp.yt-dlp
 winget install Gyan.FFmpeg
+winget install DenoLand.Deno
 
 # Debian / Ubuntu
-sudo apt install yt-dlp ffmpeg
+sudo apt install ffmpeg
+curl -fsSL https://deno.land/install.sh | sh
 ```
+
+Without ffmpeg, downloads fall back to single-file formats (YouTube: 360p). Without a JavaScript
+runtime, YouTube offers fewer formats.
 
 VideoVault searches your `PATH` and the usual install locations. If a binary lives somewhere
 unusual, set its path in **Settings → Dependencies**; the page shows what was found and which
@@ -204,14 +215,20 @@ npm run tauri:build
 
 Artifacts land in `src-tauri/target/release/bundle/`:
 
-| Platform | Targets                                               |
-| -------- | ----------------------------------------------------- |
-| macOS    | `.app` bundle and `.dmg` disk image                   |
-| Windows  | NSIS `.exe` installer and `.msi`                      |
-| Linux    | `.AppImage` and `.deb` (depends on yt-dlp and ffmpeg) |
+| Platform | Targets                                           |
+| -------- | ------------------------------------------------- |
+| macOS    | `.app` bundle and `.dmg` disk image               |
+| Windows  | NSIS `.exe` installer and `.msi`                  |
+| Linux    | `.AppImage`, `.deb` and `.rpm` (depend on ffmpeg) |
 
-Targets are configured in `src-tauri/tauri.conf.json`. Cross-compilation is not supported: build
-each platform on that platform (or in CI). Apple notarization and Windows code signing need
+Targets are configured in `src-tauri/tauri.conf.json`. Build each platform on that platform, in
+CI (`.github/workflows/release.yml` builds macOS arm64 + x64, Windows and Linux on every `v*`
+tag), or — for Linux only — in Docker from any machine:
+
+````bash
+scripts/build-linux-docker.sh             # x86_64 .deb, .rpm and .AppImage → dist-linux/amd64
+ARCH=arm64 scripts/build-linux-docker.sh  # aarch64
+``` Apple notarization and Windows code signing need
 credentials in the environment; see the release workflow for the variable names.
 
 ## Continuous integration
@@ -237,10 +254,10 @@ To enable updates:
    secrets so the release workflow can sign the bundles and emit `latest.json`.
 4. Point `plugins.updater.endpoints` at wherever you publish `latest.json`.
 
-Users can turn update checks off in **Settings → System**. Updating yt-dlp is separate: the
-**Update yt-dlp** button runs `yt-dlp -U`, and package-manager installs (Homebrew, apt) will report
-that they refuse to self-update, which is surfaced verbatim so you know to update through that
-manager instead.
+Users can turn update checks off in **Settings → System**. Updating yt-dlp is separate: the app's
+own copy in `{app data}/videovault/bin` is checked in the background at most every 12 hours, and
+**Settings → Dependencies → Update yt-dlp** forces a check. That copy takes precedence over
+Homebrew/apt/winget installs; a binary path set explicitly in Settings wins over both.
 
 ## Security model
 
@@ -271,8 +288,11 @@ Downloads themselves default to `~/Downloads/VideoVault`.
 
 ## Troubleshooting
 
-**"yt-dlp was not found."** Install it, or set the binary path in Settings → Dependencies. Restart
-the app if you installed it while VideoVault was running, then press **Re-check**.
+**"yt-dlp is not installed yet."** The app downloads it on first launch; this needs access to
+github.com. Press **Install yt-dlp** in Settings → Dependencies to retry, or set a binary path.
+
+**YouTube fails with "HTTP Error 403: Forbidden".** yt-dlp is out of date or has no JavaScript
+runtime. Press **Update yt-dlp**, and check that Settings → Dependencies shows a JavaScript runtime.
 
 **Downloads stop at "Merging…" or audio extraction fails.** ffmpeg is missing. Install it and
 re-check dependencies.
@@ -299,3 +319,4 @@ to redistribute other people's work.
 
 yt-dlp (Unlicense) and ffmpeg (LGPL/GPL) are separate projects with their own licenses and are not
 distributed as part of this application.
+````

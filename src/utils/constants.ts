@@ -29,6 +29,9 @@ export const FILENAME_TEMPLATE_PRESETS: Array<{ label: string; value: string }> 
   { label: "Title [id]", value: "%(title)s [%(id)s].%(ext)s" },
 ];
 
-export const REPOSITORY_URL = "https://github.com/videovault/videovault";
+export const REPOSITORY_URL = "https://github.com/kareraolivier/downloader-app";
+export const AUTHOR_NAME = "Olivier Karera";
+export const AUTHOR_GITHUB = "https://github.com/kareraolivier";
+export const AUTHOR_EMAIL = "kareraolivier@gmail.com";
 export const YTDLP_SUPPORTED_SITES_URL =
   "https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md";

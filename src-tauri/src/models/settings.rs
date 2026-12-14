@@ -3,8 +3,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FILENAME_TEMPLATE: &str = "%(title)s.%(ext)s";
-pub const DEFAULT_CONCURRENT_DOWNLOADS: u32 = 3;
-pub const MAX_CONCURRENT_DOWNLOADS: u32 = 10;
+/// `0` means no limit: every queued download starts at once.
+pub const UNLIMITED_CONCURRENT_DOWNLOADS: u32 = 0;
+pub const DEFAULT_CONCURRENT_DOWNLOADS: u32 = UNLIMITED_CONCURRENT_DOWNLOADS;
+/// Sanity bound for a typed-in limit; not a product limit.
+pub const MAX_CONCURRENT_DOWNLOADS: u32 = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,6 +28,7 @@ pub struct AppSettings {
     pub download_dir: String,
     pub theme: Theme,
     pub language: String,
+    /// How many downloads run at once; `0` means unlimited.
     pub concurrent_downloads: u32,
     /// Global speed cap in KiB/s; `None` or 0 means unlimited.
     pub max_speed_kbps: Option<u64>,
@@ -53,7 +57,8 @@ impl Default for AppSettings {
             language: "en".to_string(),
             concurrent_downloads: DEFAULT_CONCURRENT_DOWNLOADS,
             max_speed_kbps: None,
-            auto_update_ytdlp: false,
+            // YouTube breaks old yt-dlp releases within weeks.
+            auto_update_ytdlp: true,
             auto_update_app: true,
             auto_rename_duplicates: true,
             filename_template: DEFAULT_FILENAME_TEMPLATE.to_string(),
@@ -76,9 +81,7 @@ impl AppSettings {
         if self.download_dir.trim().is_empty() {
             self.download_dir = default_download_dir().to_string_lossy().to_string();
         }
-        self.concurrent_downloads = self
-            .concurrent_downloads
-            .clamp(1, MAX_CONCURRENT_DOWNLOADS);
+        self.concurrent_downloads = self.concurrent_downloads.min(MAX_CONCURRENT_DOWNLOADS);
         if self.filename_template.trim().is_empty() {
             self.filename_template = DEFAULT_FILENAME_TEMPLATE.to_string();
         }
@@ -91,6 +94,14 @@ impl AppSettings {
         self.cookies_path = normalize_optional(self.cookies_path.take());
         self.ffmpeg_path = normalize_optional(self.ffmpeg_path.take());
         self.ytdlp_path = normalize_optional(self.ytdlp_path.take());
+    }
+
+    /// The concurrency limit as a count; `None` when unlimited.
+    pub fn concurrency_limit(&self) -> Option<usize> {
+        match self.concurrent_downloads {
+            UNLIMITED_CONCURRENT_DOWNLOADS => None,
+            n => Some(n as usize),
+        }
     }
 
     pub fn download_path(&self) -> PathBuf {
@@ -128,7 +139,7 @@ mod tests {
     #[test]
     fn normalize_clamps_and_trims() {
         let mut settings = AppSettings {
-            concurrent_downloads: 99,
+            concurrent_downloads: 999_999,
             filename_template: "   ".to_string(),
             download_dir: "".to_string(),
             max_speed_kbps: Some(0),
@@ -144,6 +155,21 @@ mod tests {
         assert_eq!(settings.max_speed_kbps, None);
         assert_eq!(settings.proxy, None);
         assert_eq!(settings.ytdlp_path.as_deref(), Some("/usr/bin/yt-dlp"));
+    }
+
+    #[test]
+    fn zero_means_unlimited_and_any_number_is_kept() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.concurrency_limit(), None);
+
+        settings.concurrent_downloads = 250;
+        settings.normalize();
+        assert_eq!(settings.concurrent_downloads, 250);
+        assert_eq!(settings.concurrency_limit(), Some(250));
+
+        settings.concurrent_downloads = 0;
+        settings.normalize();
+        assert_eq!(settings.concurrency_limit(), None);
     }
 
     #[test]

@@ -1,5 +1,11 @@
 import { safeInvoke } from "@/services/tauri";
-import type { DownloadOptionsInput, DownloadProgress, VideoMetadataInput } from "@/types";
+import type {
+  DownloadOptionsInput,
+  DownloadProgress,
+  StartDownloadItem,
+  StartDownloadResult,
+  VideoMetadataInput,
+} from "@/types";
 
 /**
  * Queues a download and resolves with the new job id.
@@ -17,6 +23,20 @@ export function startDownload(
     url,
     options: options ?? null,
     metadata: metadata ?? null,
+  });
+}
+
+/**
+ * Queues many downloads in one call, e.g. every video of a playlist. Items fail
+ * individually; results come back in request order.
+ */
+export function startDownloads(items: StartDownloadItem[]): Promise<StartDownloadResult[]> {
+  return safeInvoke<StartDownloadResult[]>("start_downloads", {
+    items: items.map((item) => ({
+      url: item.url,
+      options: item.options ?? {},
+      metadata: item.metadata ?? {},
+    })),
   });
 }
 

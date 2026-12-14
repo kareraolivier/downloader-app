@@ -65,6 +65,16 @@ pub struct ErrorPayload {
     pub progress: DownloadProgress,
 }
 
+/// One download to queue.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct EnqueueRequest {
+    pub url: String,
+    #[serde(default)]
+    pub options: DownloadOptions,
+    #[serde(default)]
+    pub metadata: VideoMetadataInput,
+}
+
 /// Data captured from a job while the jobs lock is held, so the lock can be
 /// released before any process or filesystem work happens.
 struct StartPlan {
@@ -119,48 +129,75 @@ impl DownloadManager {
         options: DownloadOptions,
         metadata: VideoMetadataInput,
     ) -> AppResult<String> {
+        let request = EnqueueRequest {
+            url: url.to_string(),
+            options,
+            metadata,
+        };
+        Self::enqueue_many(app, vec![request])
+            .pop()
+            .expect("one request yields one result")
+    }
+
+    /// Queues many downloads at once (a playlist, a batch of links) with a
+    /// single queue-changed event, then starts as many as the limit allows.
+    /// Results are in request order; one bad item does not stop the others.
+    pub fn enqueue_many(app: &AppHandle, requests: Vec<EnqueueRequest>) -> Vec<AppResult<String>> {
         let state = app.state::<AppState>();
         let settings = state.settings();
 
-        let validated = security::validate_url(url)?;
-        // Fail fast if yt-dlp is missing rather than queueing a doomed job.
-        ytdlp::resolve_binary(&settings)?;
-
-        let requested_dir = options
-            .output_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .unwrap_or(settings.download_dir.as_str());
-        let output_dir = security::prepare_output_dir(requested_dir)?;
-
-        ensure_disk_space(&output_dir, metadata.filesize)?;
-
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut job = DownloadJob::new(
-            id.clone(),
-            validated.to_string(),
-            options,
-            output_dir.to_string_lossy().to_string(),
-            metadata,
-        );
-
-        // Reserve a non-colliding filename up front; yt-dlp cannot auto-rename.
-        if settings.auto_rename_duplicates {
-            if let Some(stem) = reserve_stem(&output_dir, &job) {
-                job.output_stem = Some(stem);
-            }
+        // Fail fast if yt-dlp is missing rather than queueing doomed jobs.
+        if let Err(error) = ytdlp::resolve_binary(&settings) {
+            let message = error.to_string();
+            return requests
+                .iter()
+                .map(|_| Err(AppError::other(message.clone())))
+                .collect();
         }
 
-        let _ = state.storage.save_pending(&job.snapshot());
-        let progress = job.progress();
-        state.jobs.lock().insert(id.clone(), job);
+        let mut results = Vec::with_capacity(requests.len());
+        let mut created: Vec<DownloadProgress> = Vec::new();
+        // Disk space only needs checking once per destination folder.
+        let mut checked_dirs: Vec<PathBuf> = Vec::new();
 
-        emit_progress(app, &progress);
-        emit_queue_changed(app);
-        Self::pump(app);
+        for request in requests {
+            let result = (|| -> AppResult<String> {
+                let job = prepare_job(&settings, request, &mut checked_dirs)?;
+                let id = job.id.clone();
+                let mut jobs = state.jobs.lock();
+                let mut job = job;
+                // Reserve a non-colliding filename up front; yt-dlp cannot
+                // auto-rename. Whole-playlist jobs write many files, so they
+                // keep the template instead of one fixed name.
+                if settings.auto_rename_duplicates && !job.options.playlist {
+                    let dir = PathBuf::from(&job.output_dir);
+                    let reserved: std::collections::HashSet<String> = jobs
+                        .values()
+                        .filter(|other| other.output_dir == job.output_dir)
+                        .filter(|other| !other.status.is_terminal())
+                        .filter_map(|other| other.output_stem.as_deref())
+                        .map(str::to_ascii_lowercase)
+                        .collect();
+                    if let Some(stem) = reserve_stem(&dir, &job, |c| reserved.contains(c)) {
+                        job.output_stem = Some(stem);
+                    }
+                }
+                let _ = state.storage.save_pending(&job.snapshot());
+                created.push(job.progress());
+                jobs.insert(id.clone(), job);
+                Ok(id)
+            })();
+            results.push(result);
+        }
 
-        Ok(id)
+        for progress in &created {
+            emit_progress(app, progress);
+        }
+        if !created.is_empty() {
+            emit_queue_changed(app);
+            Self::pump(app);
+        }
+        results
     }
 
     /// Kills the running process and marks the job paused, keeping the partial
@@ -423,7 +460,7 @@ impl DownloadManager {
     pub fn pump(app: &AppHandle) {
         let state = app.state::<AppState>();
         let settings = state.settings();
-        let limit = settings.concurrent_downloads.clamp(1, 10) as usize;
+        let limit = settings.concurrency_limit();
 
         let mut plans: Vec<StartPlan> = Vec::new();
         let mut started: Vec<DownloadProgress> = Vec::new();
@@ -433,7 +470,10 @@ impl DownloadManager {
                 .values()
                 .filter(|j| j.status == DownloadStatus::Downloading)
                 .count();
-            let slots = limit.saturating_sub(active);
+            let slots = match limit {
+                Some(limit) => limit.saturating_sub(active),
+                None => usize::MAX,
+            };
             if slots == 0 {
                 return;
             }
@@ -495,6 +535,7 @@ fn spawn_job(app: &AppHandle, settings: &AppSettings, plan: &StartPlan) -> AppRe
         .as_deref()
         .map(security::escape_output_template);
 
+    let env_args = ytdlp::environment_args(&binary);
     let args = ytdlp::build_download_args(&ytdlp::DownloadArgsInput {
         url: &plan.url,
         options: &plan.options,
@@ -503,15 +544,19 @@ fn spawn_job(app: &AppHandle, settings: &AppSettings, plan: &StartPlan) -> AppRe
         literal_stem: escaped_stem.as_deref(),
         ffmpeg_path: ffmpeg_path.as_deref(),
         resume: plan.resume,
+        env_args: &env_args,
     });
 
-    let mut child = binaries::command(&binary).args(&args).spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            AppError::binary_not_found(ytdlp::BINARY_NAME)
-        } else {
-            AppError::Io(e)
-        }
-    })?;
+    let mut child = binaries::command(&binary)
+        .args(&args)
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AppError::binary_not_found(ytdlp::BINARY_NAME)
+            } else {
+                AppError::Io(e)
+            }
+        })?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -966,13 +1011,62 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 }
 
 /// Chooses a free filename stem for a job, based on the known title.
-fn reserve_stem(output_dir: &Path, job: &DownloadJob) -> Option<String> {
+fn reserve_stem(
+    output_dir: &Path,
+    job: &DownloadJob,
+    reserved: impl Fn(&str) -> bool,
+) -> Option<String> {
     let title = job.title.trim();
     if title.is_empty() || title == "Preparing…" {
         return None;
     }
     let sanitized = security::sanitize_filename(title);
-    Some(security::unique_stem(output_dir, &sanitized))
+    Some(security::unique_stem_with(output_dir, &sanitized, reserved))
+}
+
+/// Validates one request and builds its job, without touching shared state.
+fn prepare_job(
+    settings: &AppSettings,
+    request: EnqueueRequest,
+    checked_dirs: &mut Vec<PathBuf>,
+) -> AppResult<DownloadJob> {
+    let EnqueueRequest {
+        url,
+        options,
+        metadata,
+    } = request;
+    let validated = security::validate_url(&url)?;
+
+    let requested_dir = options
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(settings.download_dir.as_str());
+    let mut target = PathBuf::from(requested_dir);
+    if let Some(subdir) = options
+        .output_subdir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        // A single sanitized component: a playlist title can never climb out.
+        target.push(security::sanitize_filename(subdir));
+    }
+    let output_dir = security::prepare_output_dir(&target.to_string_lossy())?;
+
+    if !checked_dirs.contains(&output_dir) {
+        ensure_disk_space(&output_dir, metadata.filesize)?;
+        checked_dirs.push(output_dir.clone());
+    }
+
+    Ok(DownloadJob::new(
+        uuid::Uuid::new_v4().to_string(),
+        validated.to_string(),
+        options,
+        output_dir.to_string_lossy().to_string(),
+        metadata,
+    ))
 }
 
 fn file_stem_of(path: &str) -> Option<String> {

@@ -8,12 +8,15 @@ import {
   resumeDownload,
   retryDownload,
   startDownload,
+  startDownloads,
 } from "@/commands/downloads";
 import { TauriUnavailableError, toErrorMessage } from "@/services/tauri";
 import type {
   DownloadOptionsInput,
   DownloadProgress,
   DownloadStatus,
+  StartDownloadItem,
+  StartDownloadResult,
   VideoMetadataInput,
 } from "@/types";
 import { isActiveStatus, isTerminalStatus } from "@/types";
@@ -32,6 +35,8 @@ interface DownloadState {
     options?: DownloadOptionsInput,
     metadata?: VideoMetadataInput,
   ) => Promise<string>;
+  /** Queues many downloads in one backend call (playlists, batches). */
+  startMany: (items: StartDownloadItem[]) => Promise<StartDownloadResult[]>;
   pause: (id: string) => Promise<void>;
   resume: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
@@ -74,6 +79,12 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     // list correct even if that event is missed during a reload.
     void get().refresh();
     return id;
+  },
+
+  startMany: async (items) => {
+    const results = await startDownloads(items);
+    void get().refresh();
+    return results;
   },
 
   pause: async (id) => {

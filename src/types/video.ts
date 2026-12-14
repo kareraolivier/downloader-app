@@ -64,4 +64,22 @@ export interface VideoInfo {
   /** Set when the URL resolved to a playlist. */
   playlist_title: string | null;
   playlist_count: number | null;
+  /** Every video of the playlist; each is queued as its own download. */
+  playlist_entries: PlaylistEntry[];
+}
+
+/** Mirrors `PlaylistEntry`: one video from a flat playlist listing. */
+export interface PlaylistEntry {
+  id: string;
+  url: string;
+  title: string;
+  duration: number | null;
+  thumbnail: string | null;
+  uploader: string | null;
+}
+
+/** Mirrors `PlaylistExpansion`. Empty `entries` means "not a playlist". */
+export interface PlaylistExpansion {
+  title: string | null;
+  entries: PlaylistEntry[];
 }

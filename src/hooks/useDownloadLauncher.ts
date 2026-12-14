@@ -1,20 +1,33 @@
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
+import { expandPlaylist } from "@/commands/video";
 import { getDiskSpace } from "@/commands/system";
 import { notify } from "@/services/notifications";
 import { TauriUnavailableError, toErrorMessage } from "@/services/tauri";
 import { useDownloadStore } from "@/stores/useDownloadStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
-import type { DiskSpace, DownloadOptionsInput, VideoMetadataInput } from "@/types";
+import type {
+  DiskSpace,
+  DownloadOptionsInput,
+  PlaylistEntry,
+  StartDownloadItem,
+  VideoMetadataInput,
+} from "@/types";
 import { LOW_DISK_SPACE_BYTES, UNKNOWN_SIZE_ESTIMATE_BYTES } from "@/utils/constants";
 import { formatBytes } from "@/utils/format";
+import { looksLikePlaylist } from "@/utils/url";
 
 export interface LaunchRequest {
   urls: string[];
   options?: DownloadOptionsInput;
   /** Only meaningful for a single URL; batch items get their metadata from yt-dlp. */
   metadata?: VideoMetadataInput;
+  /**
+   * Already-listed playlist for a single analyzed URL. Each entry becomes its own
+   * download, so the concurrency limit applies across the whole list.
+   */
+  playlist?: { title: string | null; entries: PlaylistEntry[] };
   /** Best-effort total size, used for the disk space check. */
   estimatedBytes?: number | null;
 }
@@ -27,34 +40,81 @@ export interface DiskWarning {
   insufficient: boolean;
 }
 
+/** Turns a listed playlist into one download per video, in its own folder. */
+export function playlistItems(
+  playlist: { title: string | null; entries: PlaylistEntry[] },
+  options: DownloadOptionsInput | undefined,
+): StartDownloadItem[] {
+  const subdir = playlist.title?.trim() || null;
+  return playlist.entries.map((entry) => ({
+    url: entry.url,
+    // Each item is a single video; `playlist` would make yt-dlp re-expand it.
+    options: { ...options, playlist: false, output_subdir: subdir ?? options?.output_subdir },
+    metadata: {
+      title: entry.title,
+      thumbnail: entry.thumbnail,
+      uploader: entry.uploader,
+      duration: entry.duration,
+    },
+  }));
+}
+
 /**
  * Queues one or many URLs, with a disk space pre-flight check.
  *
- * The backend performs the authoritative check and refuses impossible downloads;
- * doing it here too lets the user see the numbers and decide before a job is
- * created and immediately fails.
+ * Playlist links are listed first and queued video by video. The backend
+ * performs the authoritative disk check and refuses impossible downloads; doing
+ * it here too lets the user see the numbers and decide before jobs are created.
  */
 export function useDownloadLauncher() {
-  const start = useDownloadStore((state) => state.start);
+  const startMany = useDownloadStore((state) => state.startMany);
   const [warning, setWarning] = useState<DiskWarning | null>(null);
   const [busy, setBusy] = useState(false);
 
   const queue = useCallback(
     async (request: LaunchRequest) => {
-      const { urls, options, metadata } = request;
+      const { urls, options, metadata, playlist } = request;
       if (urls.length === 0) return;
 
       setBusy(true);
       const failures: string[] = [];
-      let queued = 0;
+      const items: StartDownloadItem[] = [];
 
-      for (const [index, url] of urls.entries()) {
-        try {
+      if (playlist && playlist.entries.length > 0) {
+        items.push(...playlistItems(playlist, options));
+      } else {
+        for (const [index, url] of urls.entries()) {
+          // A list link in a batch means "the whole list", same as when analyzed.
+          if (looksLikePlaylist(url)) {
+            try {
+              const expansion = await expandPlaylist(url);
+              if (expansion.entries.length > 0) {
+                items.push(...playlistItems(expansion, options));
+              } else {
+                // Nested lists (a channel's tabs): let one yt-dlp run walk them.
+                items.push({ url, options: { ...options, playlist: true } });
+              }
+              continue;
+            } catch (error) {
+              failures.push(`${url}: ${toErrorMessage(error)}`);
+              continue;
+            }
+          }
           // Only the first URL of a batch can claim the analyzed metadata.
-          await start(url, options, index === 0 ? metadata : undefined);
-          queued += 1;
+          items.push({ url, options, metadata: index === 0 ? metadata : undefined });
+        }
+      }
+
+      let queued = 0;
+      if (items.length > 0) {
+        try {
+          const results = await startMany(items);
+          for (const result of results) {
+            if (result.id) queued += 1;
+            else failures.push(`${result.url}: ${result.error ?? "unknown error"}`);
+          }
         } catch (error) {
-          failures.push(`${url}: ${toErrorMessage(error)}`);
+          failures.push(toErrorMessage(error));
         }
       }
 
@@ -67,7 +127,7 @@ export function useDownloadLauncher() {
         });
         void notify({
           title: label,
-          body: urls[0],
+          body: playlist?.title ?? urls[0],
           enabled: useSettingsStore.getState().settings.notifications_enabled,
         });
       }
@@ -76,7 +136,7 @@ export function useDownloadLauncher() {
         toast.error("Could not queue download", { description: failure });
       }
     },
-    [start],
+    [startMany],
   );
 
   const launch = useCallback(

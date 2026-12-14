@@ -66,6 +66,7 @@ const info: VideoInfo = {
   available_qualities: ["2160p", "1080p", "720p"],
   playlist_title: null,
   playlist_count: null,
+  playlist_entries: [],
 };
 
 const options = (patch: Partial<DownloadOptions> = {}): DownloadOptions => ({

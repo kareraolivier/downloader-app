@@ -4,14 +4,18 @@ export const THEME_VALUES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEME_VALUES)[number];
 
 export const DEFAULT_FILENAME_TEMPLATE = "%(title)s.%(ext)s";
-export const DEFAULT_CONCURRENT_DOWNLOADS = 3;
-export const MAX_CONCURRENT_DOWNLOADS = 10;
+/** `0` means unlimited: every queued download starts at once. */
+export const UNLIMITED_CONCURRENT_DOWNLOADS = 0;
+export const DEFAULT_CONCURRENT_DOWNLOADS = UNLIMITED_CONCURRENT_DOWNLOADS;
+/** Sanity bound for a typed-in limit, matching the backend. */
+export const MAX_CONCURRENT_DOWNLOADS = 100_000;
 export const MAX_AUTO_RETRY_LIMIT = 10;
 
 export interface AppSettings {
   download_dir: string;
   theme: Theme;
   language: string;
+  /** Downloads that run at once; `0` means unlimited. */
   concurrent_downloads: number;
   /** Global speed cap in KiB/s; `null` means unlimited. */
   max_speed_kbps: number | null;
@@ -42,7 +46,7 @@ export const FALLBACK_SETTINGS: AppSettings = {
   language: "en",
   concurrent_downloads: DEFAULT_CONCURRENT_DOWNLOADS,
   max_speed_kbps: null,
-  auto_update_ytdlp: false,
+  auto_update_ytdlp: true,
   auto_update_app: true,
   auto_rename_duplicates: true,
   filename_template: DEFAULT_FILENAME_TEMPLATE,

@@ -28,3 +28,6 @@ test-results
 *.njsproj
 *.sln
 *.sw?
+
+# Linux installers built by scripts/build-linux-docker.sh
+dist-linux

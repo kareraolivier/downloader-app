@@ -92,10 +92,15 @@ jobs:
           tagName: ${{ github.event.inputs.version || github.ref_name }}
           releaseName: "VideoVault ${{ github.event.inputs.version || github.ref_name }}"
           releaseBody: |
-            Download the bundle for your platform below.
+            Download the installer for your platform below:
 
-            VideoVault requires **yt-dlp** and recommends **ffmpeg**. See the README for
-            installation instructions.
+            - **Windows**: `*-setup.exe` (recommended) or `*.msi`
+            - **macOS**: `*_aarch64.dmg` for Apple silicon, `*_x64.dmg` for Intel
+            - **Linux**: `*.AppImage` (any distro), `*.deb` (Debian/Ubuntu) or `*.rpm` (Fedora/openSUSE)
+
+            VideoVault downloads and updates its own copy of **yt-dlp** on first launch.
+            Install **ffmpeg** for HD quality and audio extraction, and **deno** or **Node.js**
+            for the full range of YouTube formats.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true

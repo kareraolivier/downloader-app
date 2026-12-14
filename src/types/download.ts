@@ -74,6 +74,8 @@ export interface DownloadOptions {
   max_speed_kbps: number | null;
   /** Overrides the global download directory when set. */
   output_dir: string | null;
+  /** Folder created inside the download directory, e.g. a playlist's title. */
+  output_subdir: string | null;
   download_thumbnail_file: boolean;
   /** yt-dlp `--restrict-filenames`. */
   restrict_filenames: boolean;
@@ -121,6 +123,20 @@ export interface VideoMetadataInput {
   filesize?: number | null;
 }
 
+/** One item for `start_downloads`. */
+export interface StartDownloadItem {
+  url: string;
+  options?: DownloadOptionsInput;
+  metadata?: VideoMetadataInput;
+}
+
+/** Mirrors `StartResult`: either `id` or `error` is set. */
+export interface StartDownloadResult {
+  url: string;
+  id: string | null;
+  error: string | null;
+}
+
 /** Payload of the `download-completed` event. */
 export interface CompletedPayload {
   id: string;
@@ -153,6 +169,7 @@ export const DEFAULT_DOWNLOAD_OPTIONS: DownloadOptions = {
   playlist: false,
   max_speed_kbps: null,
   output_dir: null,
+  output_subdir: null,
   download_thumbnail_file: false,
   restrict_filenames: false,
 };

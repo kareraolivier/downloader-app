@@ -329,7 +329,9 @@ fn escape_like(term: &str) -> String {
 
 /// Resolves the app data directory, creating it if needed.
 pub fn resolve_data_dir(base: Option<PathBuf>) -> PathBuf {
-    let base = base.or_else(dirs::data_dir).unwrap_or_else(std::env::temp_dir);
+    let base = base
+        .or_else(dirs::data_dir)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("videovault")
 }
 
@@ -384,7 +386,10 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, "b");
 
-        assert_eq!(storage.get_history("a").unwrap().unwrap().title, "First Video");
+        assert_eq!(
+            storage.get_history("a").unwrap().unwrap().title,
+            "First Video"
+        );
         assert!(storage.get_history("missing").unwrap().is_none());
 
         assert!(storage.delete_history("a").unwrap());
@@ -465,10 +470,7 @@ mod tests {
 
         let loaded = storage.load_settings();
         assert_eq!(loaded.theme, Theme::System);
-        assert!(storage
-            .settings_path()
-            .with_extension("json.bak")
-            .exists());
+        assert!(storage.settings_path().with_extension("json.bak").exists());
     }
 
     #[test]

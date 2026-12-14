@@ -4,10 +4,13 @@
 //! explicit argument vector. No string is ever handed to a shell, so user input
 //! (URLs, titles, paths) can never be interpreted as a command.
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+use once_cell::sync::OnceCell;
 
 use super::error::{AppError, AppResult};
 
@@ -32,15 +35,95 @@ const EXTRA_DIRS: [&str; 5] = [
 ];
 
 #[cfg(target_os = "windows")]
-const EXTRA_DIRS: [&str; 2] = ["C:\\ProgramData\\chocolatey\\bin", "C:\\ffmpeg\\bin"];
+const EXTRA_DIRS: [&str; 3] = [
+    "C:\\ProgramData\\chocolatey\\bin",
+    "C:\\ffmpeg\\bin",
+    "C:\\Program Files\\nodejs",
+];
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 const EXTRA_DIRS: [&str; 0] = [];
+
+/// Per-user install locations, relative to the home directory (deno, bun,
+/// pipx, scoop, winget …).
+#[cfg(not(windows))]
+const HOME_DIRS: [&str; 4] = [".deno/bin", ".bun/bin", ".local/bin", ".cargo/bin"];
+#[cfg(windows)]
+const HOME_DIRS: [&str; 5] = [
+    ".deno\\bin",
+    ".bun\\bin",
+    "scoop\\shims",
+    "AppData\\Local\\Microsoft\\WinGet\\Links",
+    "AppData\\Local\\Programs\\nodejs",
+];
 
 #[cfg(windows)]
 const EXE_SUFFIXES: [&str; 2] = [".exe", ""];
 #[cfg(not(windows))]
 const EXE_SUFFIXES: [&str; 1] = [""];
+
+/// JavaScript runtimes yt-dlp can use to solve YouTube's player challenges, in
+/// yt-dlp's own order of preference. Without one, YouTube serves only a
+/// fraction of its formats and many downloads fail with HTTP 403.
+pub const JS_RUNTIMES: [&str; 3] = ["deno", "node", "bun"];
+
+/// Folder holding binaries the app installs itself (the managed yt-dlp).
+static MANAGED_DIR: OnceCell<PathBuf> = OnceCell::new();
+
+/// Registers the app-managed binary folder. Called once during setup.
+pub fn set_managed_dir(dir: PathBuf) {
+    let _ = MANAGED_DIR.set(dir);
+}
+
+pub fn managed_dir() -> Option<&'static Path> {
+    MANAGED_DIR.get().map(PathBuf::as_path)
+}
+
+/// Platform file name for an executable called `name`.
+pub fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Every directory searched after `PATH`, most specific first.
+pub fn extra_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(managed) = managed_dir() {
+        dirs.push(managed.to_path_buf());
+    }
+    if let Some(home) = dirs::home_dir() {
+        dirs.extend(HOME_DIRS.iter().map(|rel| home.join(rel)));
+    }
+    dirs.extend(EXTRA_DIRS.iter().map(PathBuf::from));
+    dirs
+}
+
+/// `PATH` for child processes: the inherited one plus [`extra_dirs`].
+///
+/// yt-dlp looks up ffmpeg and its JavaScript runtime on `PATH`. An app started
+/// from Finder, the Start menu or a desktop launcher does not inherit the
+/// shell's `PATH`, so without this yt-dlp cannot see Homebrew's deno or ffmpeg.
+pub fn child_path_env() -> Option<OsString> {
+    let mut entries: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    for dir in extra_dirs() {
+        if dir.is_dir() && !entries.contains(&dir) {
+            entries.push(dir);
+        }
+    }
+    std::env::join_paths(entries).ok()
+}
+
+/// Finds the first JavaScript runtime yt-dlp supports, as `(name, path)`.
+pub fn find_js_runtime() -> Option<(&'static str, PathBuf)> {
+    JS_RUNTIMES
+        .iter()
+        .find_map(|name| find_executable(None, name).map(|path| (*name, path)))
+}
 
 /// Output of a finished child process.
 #[derive(Debug)]
@@ -85,6 +168,9 @@ pub fn command(program: &Path) -> Command {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(path) = child_path_env() {
+        cmd.env("PATH", path);
+    }
 
     #[cfg(windows)]
     {
@@ -96,8 +182,8 @@ pub fn command(program: &Path) -> Command {
     cmd
 }
 
-/// Resolves an executable: an explicit user-configured path wins, then `PATH`,
-/// then a small list of well-known install directories.
+/// Resolves an executable: an explicit user-configured path wins, then the
+/// app-managed copy, then `PATH`, then a list of well-known install directories.
 pub fn resolve_executable(configured: Option<&str>, name: &str) -> AppResult<PathBuf> {
     if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         let path = PathBuf::from(raw);
@@ -116,13 +202,20 @@ pub fn resolve_executable(configured: Option<&str>, name: &str) -> AppResult<Pat
         )));
     }
 
+    if let Some(managed) = managed_dir() {
+        let candidate = managed.join(exe_name(name));
+        if is_executable_file(&candidate) {
+            return Ok(candidate);
+        }
+    }
+
     if let Ok(found) = which::which(name) {
         return Ok(found);
     }
 
-    for dir in EXTRA_DIRS {
+    for dir in extra_dirs() {
         for suffix in EXE_SUFFIXES {
-            let candidate = Path::new(dir).join(format!("{name}{suffix}"));
+            let candidate = dir.join(format!("{name}{suffix}"));
             if is_executable_file(&candidate) {
                 return Ok(candidate);
             }
@@ -138,7 +231,7 @@ pub fn find_executable(configured: Option<&str>, name: &str) -> Option<PathBuf> 
     resolve_executable(configured, name).ok()
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -160,7 +253,11 @@ fn is_executable_file(path: &Path) -> bool {
 ///
 /// The child is killed if it exceeds `timeout`, which keeps a hung network call
 /// from leaking a process and blocking a command handler forever.
-pub fn run_capture(program: &Path, args: &[String], timeout: Duration) -> AppResult<CapturedOutput> {
+pub fn run_capture(
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> AppResult<CapturedOutput> {
     let mut child = command(program).args(args).spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             AppError::binary_not_found(program.display().to_string())

@@ -45,7 +45,12 @@ import { applyTheme } from "@/hooks/useTheme";
 import { isDesktopRuntime, TauriUnavailableError, toErrorMessage } from "@/services/tauri";
 import { useSettingsStore } from "@/stores/useSettingsStore";
 import type { AppSettings, DiskSpace, Theme } from "@/types";
-import { MAX_AUTO_RETRY_LIMIT, MAX_CONCURRENT_DOWNLOADS, THEME_VALUES } from "@/types";
+import {
+  MAX_AUTO_RETRY_LIMIT,
+  MAX_CONCURRENT_DOWNLOADS,
+  THEME_VALUES,
+  UNLIMITED_CONCURRENT_DOWNLOADS,
+} from "@/types";
 import { FILENAME_TEMPLATE_PRESETS } from "@/utils/constants";
 import { formatBytes, formatSpeedLimit } from "@/utils/format";
 import { THEME_LABELS } from "@/utils/labels";
@@ -112,6 +117,10 @@ export function SettingsPage() {
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const [baseline, setBaseline] = useState(settings);
   const [updatingYtdlp, setUpdatingYtdlp] = useState(false);
+  // Remembers the typed limit so toggling "Unlimited" off restores it.
+  const [lastConcurrencyLimit, setLastConcurrencyLimit] = useState(() =>
+    settings.concurrent_downloads > 0 ? settings.concurrent_downloads : 5,
+  );
   const queryClient = useQueryClient();
   const dependencies = useDependencyStatus();
 
@@ -121,6 +130,7 @@ export function SettingsPage() {
   }
 
   const form = draft ?? settings;
+  const unlimited = form.concurrent_downloads === UNLIMITED_CONCURRENT_DOWNLOADS;
   const dirty = useMemo(
     () => draft !== null && JSON.stringify(draft) !== JSON.stringify(settings),
     [draft, settings],
@@ -195,10 +205,10 @@ export function SettingsPage() {
     setUpdatingYtdlp(true);
     try {
       const message = await updateYtdlp();
-      toast.success("yt-dlp update finished", { description: message.slice(0, 300) });
+      toast.success("yt-dlp is ready", { description: message.slice(0, 300) });
       void queryClient.invalidateQueries({ queryKey: DEPENDENCY_QUERY_KEY });
     } catch (error) {
-      toast.error("yt-dlp could not update itself", { description: toErrorMessage(error) });
+      toast.error("yt-dlp could not be updated", { description: toErrorMessage(error) });
     } finally {
       setUpdatingYtdlp(false);
     }
@@ -273,24 +283,48 @@ export function SettingsPage() {
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label htmlFor="concurrent">Simultaneous downloads</Label>
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="concurrent">Simultaneous downloads</Label>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="concurrent-unlimited" className="text-xs text-muted-foreground">
+                  Unlimited
+                </Label>
+                <Switch
+                  id="concurrent-unlimited"
+                  checked={unlimited}
+                  onCheckedChange={(checked) =>
+                    patch({
+                      concurrent_downloads: checked
+                        ? UNLIMITED_CONCURRENT_DOWNLOADS
+                        : lastConcurrencyLimit,
+                    })
+                  }
+                />
+              </div>
+            </div>
             <Input
               id="concurrent"
               type="number"
               min={1}
               max={MAX_CONCURRENT_DOWNLOADS}
-              value={form.concurrent_downloads}
+              disabled={unlimited}
+              value={unlimited ? "" : form.concurrent_downloads}
+              placeholder="No limit"
               onChange={(event) => {
                 const parsed = Number.parseInt(event.target.value, 10);
-                patch({
-                  concurrent_downloads: Number.isFinite(parsed)
-                    ? Math.min(Math.max(parsed, 1), MAX_CONCURRENT_DOWNLOADS)
-                    : 1,
-                });
+                const next = Number.isFinite(parsed)
+                  ? Math.min(Math.max(parsed, 1), MAX_CONCURRENT_DOWNLOADS)
+                  : 1;
+                setLastConcurrencyLimit(next);
+                patch({ concurrent_downloads: next });
               }}
               className="font-mono text-xs"
             />
-            <p className="text-xs text-muted-foreground">1 to {MAX_CONCURRENT_DOWNLOADS}.</p>
+            <p className="text-xs text-muted-foreground">
+              {unlimited
+                ? "Every queued download starts at once, including each video of a playlist."
+                : "Downloads beyond this number wait in the queue."}
+            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -462,8 +496,8 @@ export function SettingsPage() {
         />
         <ToggleField
           id="auto-update-ytdlp"
-          label="Update yt-dlp automatically"
-          hint="Runs yt-dlp's self-update in the background. Package-manager installs ignore this."
+          label="Keep yt-dlp up to date automatically"
+          hint="VideoVault installs its own copy of yt-dlp and checks for a new release twice a day. YouTube stops working with old versions within weeks."
           checked={form.auto_update_ytdlp}
           onCheckedChange={(auto_update_ytdlp) => patch({ auto_update_ytdlp })}
         />
@@ -473,7 +507,7 @@ export function SettingsPage() {
         title="Dependencies"
         description="VideoVault drives yt-dlp and ffmpeg; leave the paths empty to search your PATH."
       >
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-3">
           {[
             {
               name: "yt-dlp",
@@ -481,6 +515,7 @@ export function SettingsPage() {
               path: status?.ytdlp,
               version: status?.ytdlp_version,
               required: true,
+              note: status?.ytdlp_managed ? "Managed by VideoVault" : null,
             },
             {
               name: "ffmpeg",
@@ -488,6 +523,15 @@ export function SettingsPage() {
               path: status?.ffmpeg,
               version: status?.ffmpeg_version,
               required: false,
+              note: null,
+            },
+            {
+              name: "JavaScript runtime",
+              found: Boolean(status?.js_runtime),
+              path: status?.js_runtime_path,
+              version: status?.js_runtime ?? null,
+              required: false,
+              note: status?.js_runtime ? null : "Install deno or Node.js for full YouTube quality",
             },
           ].map((dependency) => (
             <div key={dependency.name} className="rounded-lg bg-background/40 p-3">
@@ -513,6 +557,9 @@ export function SettingsPage() {
               >
                 {dependency.path ?? "Not on PATH"}
               </p>
+              {dependency.note && (
+                <p className="mt-0.5 text-[11px] text-muted-foreground">{dependency.note}</p>
+              )}
             </div>
           ))}
         </div>
@@ -532,10 +579,9 @@ export function SettingsPage() {
             size="sm"
             onClick={() => void onUpdateYtdlp()}
             loading={updatingYtdlp}
-            disabled={!status?.ready}
           >
             <RefreshCw />
-            Update yt-dlp
+            {status?.ready ? "Update yt-dlp" : "Install yt-dlp"}
           </Button>
         </div>
 

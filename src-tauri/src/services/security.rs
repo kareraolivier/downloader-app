@@ -189,12 +189,22 @@ pub fn validate_existing_path(raw: &str) -> AppResult<PathBuf> {
 /// The extension yt-dlp will choose is not known ahead of time, so a stem is
 /// considered taken when any file in `dir` shares it.
 pub fn unique_stem(dir: &Path, stem: &str) -> String {
-    if !stem_is_taken(dir, stem) {
+    unique_stem_with(dir, stem, |_| false)
+}
+
+/// Like [`unique_stem`], also skipping stems for which `reserved` is true:
+/// names already promised to queued downloads that have not written a file yet.
+/// `reserved` receives the lowercased candidate.
+pub fn unique_stem_with(dir: &Path, stem: &str, reserved: impl Fn(&str) -> bool) -> String {
+    let taken = |candidate: &str| {
+        reserved(&candidate.to_ascii_lowercase()) || stem_is_taken(dir, candidate)
+    };
+    if !taken(stem) {
         return stem.to_string();
     }
     for n in 1..=9999 {
         let candidate = format!("{stem} ({n})");
-        if !stem_is_taken(dir, &candidate) {
+        if !taken(&candidate) {
             return candidate;
         }
     }
@@ -302,7 +312,10 @@ mod tests {
 
     #[test]
     fn sanitizes_whitespace_dots_and_empties() {
-        assert_eq!(sanitize_filename("  spaced   out \n title "), "spaced out title");
+        assert_eq!(
+            sanitize_filename("  spaced   out \n title "),
+            "spaced out title"
+        );
         assert_eq!(sanitize_filename("...."), "download");
         assert_eq!(sanitize_filename(""), "download");
         assert_eq!(sanitize_filename("trailing dots..."), "trailing dots");

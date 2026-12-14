@@ -13,6 +13,11 @@ export interface DependencyStatus {
   ready: boolean;
   /** True when ffmpeg is available; merging and audio extraction need it. */
   can_merge: boolean;
+  /** True when the yt-dlp in use is the copy VideoVault installs and updates. */
+  ytdlp_managed: boolean;
+  /** JavaScript runtime handed to yt-dlp for YouTube (`deno`, `node`, `bun`). */
+  js_runtime: string | null;
+  js_runtime_path: string | null;
 }
 
 export interface DiskSpace {

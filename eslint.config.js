@@ -9,6 +9,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist",
+      "dist-linux",
       "coverage",
       "playwright-report",
       "test-results",

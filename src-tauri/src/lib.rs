@@ -53,6 +53,9 @@ pub fn run() {
                 .map(|dir| dir.join("videovault"))
                 .unwrap_or_else(|_| storage::resolve_data_dir(None));
 
+            // VideoVault's own yt-dlp lives here; see services::ytdlp_install.
+            services::binaries::set_managed_dir(data_dir.join("bin"));
+
             let store = Arc::new(Storage::new(data_dir)?);
             let mut settings = store.load_settings();
             // Create the download folder now so the first download cannot fail on
@@ -61,12 +64,17 @@ pub fn run() {
                 settings.download_dir = resolved.to_string_lossy().to_string();
             }
             let _ = store.save_settings(&settings);
+            let settings_auto_update = settings.auto_update_ytdlp;
 
             app.manage(AppState::new(Arc::clone(&store), settings));
 
             // Anything left running when the app last stopped comes back paused
             // so the user can resume or discard it.
             DownloadManager::restore_pending(&handle);
+
+            if settings_auto_update {
+                spawn_ytdlp_auto_update(handle.clone());
+            }
 
             #[cfg(desktop)]
             setup_tray(&handle)?;
@@ -90,7 +98,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::video::analyze_url,
             commands::video::validate_url,
+            commands::video::expand_playlist,
             commands::downloads::start_download,
+            commands::downloads::start_downloads,
             commands::downloads::pause_download,
             commands::downloads::resume_download,
             commands::downloads::cancel_download,
@@ -117,6 +127,29 @@ pub fn run() {
                 DownloadManager::shutdown(app);
             }
         });
+}
+
+/// Emitted after the background yt-dlp install/update so the UI re-checks.
+pub const EVENT_DEPENDENCIES_CHANGED: &str = "dependencies-changed";
+
+/// Installs or refreshes the managed yt-dlp off the main thread. Failures
+/// (offline, GitHub down) are silent: the next launch tries again, and an
+/// installed system yt-dlp keeps working meanwhile.
+fn spawn_ytdlp_auto_update(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("vv-ytdlp-update".to_string())
+        .spawn(move || {
+            if let Some(result) = services::ytdlp_install::auto_update() {
+                use tauri::Emitter;
+                match result {
+                    Ok(message) => {
+                        let _ = app.emit(EVENT_DEPENDENCIES_CHANGED, message);
+                    }
+                    Err(error) => eprintln!("yt-dlp auto-update failed: {error}"),
+                }
+            }
+        })
+        .ok();
 }
 
 /// Reads `plugins.updater.pubkey` from the bundled config.

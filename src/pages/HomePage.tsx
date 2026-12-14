@@ -136,9 +136,15 @@ export function HomePage() {
 
   const startSingle = () => {
     if (!info) return;
+    const wholeList = options.playlist && info.playlist_count !== null;
     void launch({
-      urls: [info.webpage_url || url],
+      // For a playlist, `webpage_url` is its first video; keep the list link.
+      urls: [wholeList ? url : info.webpage_url || url],
       options,
+      playlist:
+        wholeList && info.playlist_entries.length > 0
+          ? { title: info.playlist_title, entries: info.playlist_entries }
+          : undefined,
       metadata: {
         title: info.title,
         thumbnail: info.thumbnail,

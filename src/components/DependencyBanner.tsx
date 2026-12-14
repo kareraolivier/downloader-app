@@ -31,8 +31,8 @@ export function DependencyBanner() {
       <p className="min-w-0 flex-1 text-sm text-foreground">
         {missingYtdlp ? (
           <>
-            <span className="font-medium">yt-dlp was not found.</span> Downloads cannot start until
-            it is installed or its path is set.
+            <span className="font-medium">yt-dlp is not installed yet.</span> VideoVault downloads
+            it automatically when online; you can also install it from Settings.
           </>
         ) : (
           <>

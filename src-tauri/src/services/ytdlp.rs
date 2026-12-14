@@ -5,10 +5,14 @@
 //! `std::process::Command`, which execs the binary directly. No shell is ever
 //! involved, so URLs and titles cannot be interpreted as commands.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::models::{AppSettings, DownloadOptions, Quality, VideoInfo};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+
+use crate::models::{AppSettings, DownloadOptions, PlaylistExpansion, Quality, VideoInfo};
 
 use super::binaries::{self, CapturedOutput};
 use super::error::{AppError, AppResult};
@@ -22,6 +26,20 @@ pub const BINARY_NAME: &str = "yt-dlp";
 const ANALYZE_TIMEOUT: Duration = Duration::from_secs(120);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Flat playlist listing pages through the whole list; big channels take a while.
+const EXPAND_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// First release with `--js-runtimes` and `--remote-components`. Passing them to
+/// anything older aborts yt-dlp with "no such option".
+const EJS_MIN_VERSION: (u32, u32, u32) = (2025, 11, 12);
+
+/// `yt-dlp --version` per binary, keyed by path and invalidated on modification
+/// time so an update is noticed without spawning a process for every download.
+/// Modification time of a binary and the version it reported.
+type VersionStamp = (Option<SystemTime>, String);
+
+static VERSION_CACHE: Lazy<Mutex<HashMap<PathBuf, VersionStamp>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Network timeouts and retry counts shared by analysis and downloads.
 const SOCKET_TIMEOUT_SECS: &str = "30";
@@ -40,6 +58,58 @@ pub fn version(binary: &Path) -> AppResult<String> {
         return Err(AppError::YtDlp(output.failure_message()));
     }
     Ok(output.stdout.trim().to_string())
+}
+
+/// [`version`], cached until the binary changes on disk.
+pub fn cached_version(binary: &Path) -> Option<String> {
+    let modified = std::fs::metadata(binary).and_then(|m| m.modified()).ok();
+    if let Some((stamp, version)) = VERSION_CACHE.lock().get(binary) {
+        if *stamp == modified {
+            return Some(version.clone());
+        }
+    }
+    let version = version(binary).ok()?;
+    VERSION_CACHE
+        .lock()
+        .insert(binary.to_path_buf(), (modified, version.clone()));
+    Some(version)
+}
+
+/// Parses `2026.12.12` (or a nightly `2026.12.12.232415`) into a comparable tuple.
+pub fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version.trim().split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// True when this yt-dlp understands `--js-runtimes` / `--remote-components`.
+pub fn supports_ejs(version: &str) -> bool {
+    parse_version(version).is_some_and(|v| v >= EJS_MIN_VERSION)
+}
+
+/// Arguments that depend on the machine rather than on the download: which
+/// JavaScript runtime yt-dlp should use for YouTube's challenges.
+///
+/// yt-dlp only auto-detects deno, and only on `PATH`; naming the runtime and its
+/// absolute path also covers node/bun and apps launched without a shell `PATH`.
+pub fn environment_args(binary: &Path) -> Vec<String> {
+    let supported = cached_version(binary).is_some_and(|v| supports_ejs(&v));
+    if !supported {
+        return Vec::new();
+    }
+    environment_args_for(binaries::find_js_runtime())
+}
+
+fn environment_args_for(runtime: Option<(&str, PathBuf)>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some((name, path)) = runtime {
+        args.push("--js-runtimes".to_string());
+        args.push(format!("{name}:{}", path.display()));
+    }
+    // Lets a pip/distro install without the bundled challenge solver fetch it
+    // from yt-dlp's own GitHub releases. Official binaries already ship it.
+    args.push("--remote-components".to_string());
+    args.push("ejs:github".to_string());
+    args
 }
 
 /// Runs `yt-dlp -U` to self-update and returns the reported outcome.
@@ -85,8 +155,9 @@ fn common_args(settings: &AppSettings) -> Vec<String> {
 }
 
 /// Builds the argument vector for metadata extraction.
-pub fn build_analyze_args(url: &str, settings: &AppSettings) -> Vec<String> {
+pub fn build_analyze_args(url: &str, settings: &AppSettings, env_args: &[String]) -> Vec<String> {
     let mut args = common_args(settings);
+    args.extend_from_slice(env_args);
     args.extend([
         "-J".to_string(),
         "--no-playlist".to_string(),
@@ -105,7 +176,17 @@ pub fn build_analyze_args(url: &str, settings: &AppSettings) -> Vec<String> {
 pub fn analyze_url(url: &str, settings: &AppSettings) -> AppResult<VideoInfo> {
     let validated = security::validate_url(url)?;
     let binary = resolve_binary(settings)?;
-    let args = build_analyze_args(validated.as_str(), settings);
+    let env_args = environment_args(&binary);
+    let args = build_analyze_args(validated.as_str(), settings, &env_args);
+
+    // A link to a video inside a list (`watch?v=…&list=…`) analyzes as the single
+    // video; list it in parallel so the whole playlist can be offered.
+    let wants_listing = has_list_param(&validated);
+    let listing = wants_listing.then(|| {
+        let url = validated.to_string();
+        let settings = settings.clone();
+        std::thread::spawn(move || expand_playlist(&url, &settings))
+    });
 
     let output = binaries::run_capture(&binary, &args, ANALYZE_TIMEOUT)?;
     if !output.success() {
@@ -127,16 +208,67 @@ pub fn analyze_url(url: &str, settings: &AppSettings) -> AppResult<VideoInfo> {
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
             .find(|value| value.is_object())
-            .ok_or_else(|| {
-                AppError::Parse("yt-dlp output was not valid JSON".to_string())
-            })?,
+            .ok_or_else(|| AppError::Parse("yt-dlp output was not valid JSON".to_string()))?,
     };
 
     let mut info = VideoInfo::from_ytdlp_json(&value);
     if info.webpage_url.is_empty() {
         info.webpage_url = validated.to_string();
     }
+
+    let expansion = match listing {
+        Some(handle) => handle.join().ok().and_then(Result::ok),
+        // A playlist URL analyzed as a playlist: list every entry now.
+        None if info.playlist_count.is_some() => expand_playlist(validated.as_str(), settings).ok(),
+        None => None,
+    };
+    if let Some(expansion) = expansion.filter(|e| !e.entries.is_empty()) {
+        info.playlist_count = Some(expansion.entries.len() as u64);
+        if expansion.title.is_some() {
+            info.playlist_title = expansion.title;
+        }
+        info.playlist_entries = expansion.entries;
+    }
     Ok(info)
+}
+
+/// True for URLs carrying a `list=` query parameter (YouTube and friends).
+fn has_list_param(url: &url::Url) -> bool {
+    url.query_pairs()
+        .any(|(key, value)| key == "list" && !value.trim().is_empty())
+}
+
+/// Builds the argument vector for a flat playlist listing.
+pub fn build_expand_args(url: &str, settings: &AppSettings, env_args: &[String]) -> Vec<String> {
+    let mut args = common_args(settings);
+    args.extend_from_slice(env_args);
+    args.extend([
+        "-J".to_string(),
+        "--flat-playlist".to_string(),
+        "--yes-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--no-progress".to_string(),
+        "--".to_string(),
+        url.to_string(),
+    ]);
+    args
+}
+
+/// Lists every video of a playlist without resolving each one, so the list can
+/// be queued as individual downloads. Not-a-playlist URLs yield no entries.
+pub fn expand_playlist(url: &str, settings: &AppSettings) -> AppResult<PlaylistExpansion> {
+    let validated = security::validate_url(url)?;
+    let binary = resolve_binary(settings)?;
+    let env_args = environment_args(&binary);
+    let args = build_expand_args(validated.as_str(), settings, &env_args);
+
+    let output = binaries::run_capture(&binary, &args, EXPAND_TIMEOUT)?;
+    if !output.success() {
+        return Err(AppError::YtDlp(clean_ytdlp_error(&output)));
+    }
+    let value: serde_json::Value = serde_json::from_str(output.stdout.trim())
+        .map_err(|_| AppError::Parse("yt-dlp playlist output was not valid JSON".to_string()))?;
+    Ok(PlaylistExpansion::from_flat_json(&value))
 }
 
 /// Turns raw yt-dlp stderr into a single user-facing sentence.
@@ -149,6 +281,21 @@ fn clean_ytdlp_error(output: &CapturedOutput) -> String {
         .trim_start_matches(':')
         .trim()
         .to_string()
+}
+
+/// Selector for when ffmpeg is missing: separate streams cannot be merged, so
+/// only formats that already contain both audio and video qualify.
+pub fn single_file_selector(options: &DownloadOptions) -> String {
+    if options.wants_audio_only() {
+        return "ba/b".to_string();
+    }
+    match options.quality {
+        Quality::Worst => "w".to_string(),
+        quality => match quality.max_height() {
+            Some(height) => format!("b[height<={height}]/b"),
+            None => "b".to_string(),
+        },
+    }
 }
 
 /// Maps a [`Quality`] (or explicit format id) to a yt-dlp `-f` selector.
@@ -204,7 +351,10 @@ fn sanitized_format_id(options: &DownloadOptions) -> Option<String> {
 /// files always get an extension.
 pub fn sanitize_output_template(raw: Option<&str>) -> String {
     let default = crate::models::settings::DEFAULT_FILENAME_TEMPLATE;
-    let candidate = raw.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(default);
+    let candidate = raw
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(default);
 
     let rejected = candidate.contains("..")
         || candidate.starts_with('/')
@@ -238,6 +388,8 @@ pub struct DownloadArgsInput<'a> {
     pub ffmpeg_path: Option<&'a Path>,
     /// Add `--continue` so an existing `.part` file is resumed.
     pub resume: bool,
+    /// Machine-specific arguments from [`environment_args`].
+    pub env_args: &'a [String],
 }
 
 /// Builds the full yt-dlp argument vector for a download.
@@ -250,9 +402,11 @@ pub fn build_download_args(input: &DownloadArgsInput<'_>) -> Vec<String> {
         literal_stem,
         ffmpeg_path,
         resume,
+        env_args,
     } = input;
 
     let mut args = common_args(settings);
+    args.extend_from_slice(env_args);
 
     // Machine readable progress on stdout, one update per line.
     args.push("--newline".to_string());
@@ -271,7 +425,12 @@ pub fn build_download_args(input: &DownloadArgsInput<'_>) -> Vec<String> {
     args.push(FRAGMENT_RETRIES.to_string());
 
     args.push("-f".to_string());
-    args.push(format_selector(options));
+    // Without ffmpeg a "video+audio" selector aborts the download outright.
+    args.push(if ffmpeg_path.is_some() || options.format_id.is_some() {
+        format_selector(options)
+    } else {
+        single_file_selector(options)
+    });
 
     args.push("-P".to_string());
     args.push(format!("home:{}", output_dir.display()));
@@ -279,9 +438,12 @@ pub fn build_download_args(input: &DownloadArgsInput<'_>) -> Vec<String> {
     args.push("-o".to_string());
     args.push(match literal_stem {
         Some(stem) => format!("{stem}.%(ext)s"),
-        None => sanitize_output_template(options.filename_template.as_deref().or(Some(
-            settings.filename_template.as_str(),
-        ))),
+        None => sanitize_output_template(
+            options
+                .filename_template
+                .as_deref()
+                .or(Some(settings.filename_template.as_str())),
+        ),
     });
 
     if options.playlist {
@@ -529,6 +691,7 @@ mod tests {
             literal_stem: None,
             ffmpeg_path: Some(&ffmpeg),
             resume: false,
+            env_args: &[],
         });
 
         assert_eq!(
@@ -587,6 +750,7 @@ mod tests {
             literal_stem: None,
             ffmpeg_path: None,
             resume: true,
+            env_args: &[],
         });
 
         assert_eq!(find_value(&args, "-f"), Some("ba/b"));
@@ -612,6 +776,7 @@ mod tests {
             literal_stem: Some("My Video (1)"),
             ffmpeg_path: None,
             resume: false,
+            env_args: &[],
         });
         assert_eq!(find_value(&args, "-o"), Some("My Video (1).%(ext)s"));
     }
@@ -633,6 +798,7 @@ mod tests {
             literal_stem: None,
             ffmpeg_path: None,
             resume: false,
+            env_args: &[],
         });
         assert_eq!(find_value(&args, "--limit-rate"), Some("2048K"));
         assert_eq!(
@@ -644,7 +810,7 @@ mod tests {
     #[test]
     fn analyze_args_request_json_without_playlist_expansion() {
         let settings = AppSettings::default();
-        let args = build_analyze_args("https://example.com/watch?v=1", &settings);
+        let args = build_analyze_args("https://example.com/watch?v=1", &settings, &[]);
         assert!(args.contains(&"-J".to_string()));
         assert!(args.contains(&"--no-playlist".to_string()));
         assert_eq!(find_value(&args, "--playlist-items"), Some("1"));
@@ -659,5 +825,80 @@ mod tests {
         assert_eq!(template.matches('|').count(), 7);
         assert!(template.contains("%(progress.downloaded_bytes)s"));
         assert!(template.contains("%(progress.total_bytes_estimate)s"));
+    }
+
+    #[test]
+    fn version_gate_for_js_runtime_flags() {
+        assert!(supports_ejs("2026.12.12"));
+        assert!(supports_ejs("2025.11.12"));
+        assert!(supports_ejs("2026.01.02.232415"));
+        assert!(!supports_ejs("2025.10.22"));
+        assert!(!supports_ejs("2024.12.23"));
+        assert!(!supports_ejs("garbage"));
+    }
+
+    #[test]
+    fn environment_args_name_the_runtime_path() {
+        let args = environment_args_for(Some(("deno", PathBuf::from("/opt/homebrew/bin/deno"))));
+        assert_eq!(
+            find_value(&args, "--js-runtimes"),
+            Some("deno:/opt/homebrew/bin/deno")
+        );
+        assert_eq!(find_value(&args, "--remote-components"), Some("ejs:github"));
+
+        let args = environment_args_for(None);
+        assert!(!args.contains(&"--js-runtimes".to_string()));
+        assert!(args.contains(&"--remote-components".to_string()));
+    }
+
+    #[test]
+    fn env_args_are_placed_before_the_url() {
+        let settings = AppSettings::default();
+        let env = vec![
+            "--js-runtimes".to_string(),
+            "node:/usr/bin/node".to_string(),
+        ];
+        let args = build_analyze_args("https://example.com/a", &settings, &env);
+        assert_eq!(
+            find_value(&args, "--js-runtimes"),
+            Some("node:/usr/bin/node")
+        );
+        assert_eq!(args.last().unwrap(), "https://example.com/a");
+
+        let args = build_expand_args("https://example.com/p", &settings, &env);
+        assert!(args.contains(&"--flat-playlist".to_string()));
+        assert!(args.contains(&"--yes-playlist".to_string()));
+        assert_eq!(args.last().unwrap(), "https://example.com/p");
+    }
+
+    #[test]
+    fn missing_ffmpeg_falls_back_to_single_file_formats() {
+        let settings = AppSettings::default();
+        let opts = DownloadOptions {
+            quality: Quality::P720,
+            ..options()
+        };
+        let dir = PathBuf::from("/tmp/videovault");
+        let args = build_download_args(&DownloadArgsInput {
+            url: "https://example.com/a",
+            options: &opts,
+            settings: &settings,
+            output_dir: &dir,
+            literal_stem: None,
+            ffmpeg_path: None,
+            resume: false,
+            env_args: &[],
+        });
+        assert_eq!(find_value(&args, "-f"), Some("b[height<=720]/b"));
+    }
+
+    #[test]
+    fn detects_list_query_parameter() {
+        let with = url::Url::parse("https://www.youtube.com/watch?v=abc&list=PL123").unwrap();
+        let empty = url::Url::parse("https://www.youtube.com/watch?v=abc&list=").unwrap();
+        let without = url::Url::parse("https://www.youtube.com/watch?v=abc").unwrap();
+        assert!(has_list_param(&with));
+        assert!(!has_list_param(&empty));
+        assert!(!has_list_param(&without));
     }
 }

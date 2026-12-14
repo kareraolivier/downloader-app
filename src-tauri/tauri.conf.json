@@ -30,11 +30,11 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["dmg", "app", "nsis", "msi", "appimage", "deb"],
+    "targets": ["dmg", "app", "nsis", "msi", "appimage", "deb", "rpm"],
     "category": "Utility",
     "shortDescription": "VideoVault video downloader",
     "longDescription": "Download videos and audio from the web with yt-dlp and ffmpeg.",
-    "copyright": "© VideoVault",
+    "copyright": "© Olivier Karera",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -52,7 +52,10 @@
     },
     "linux": {
       "deb": {
-        "depends": ["yt-dlp", "ffmpeg"]
+        "depends": ["ffmpeg"]
+      },
+      "rpm": {
+        "depends": ["ffmpeg"]
       }
     }
   },
