@@ -1,6 +1,6 @@
 [package]
 name = "videovault"
-version = "0.1.0"
+version = "0.2.0"
 description = "VideoVault - Cross-platform video downloader"
 authors = ["Olivier Karera <kareraolivier@gmail.com>"]
 edition = "2021"
