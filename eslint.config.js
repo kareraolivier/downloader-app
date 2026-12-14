@@ -52,6 +52,15 @@ export default tseslint.config(
     },
   },
   {
+    // The download website served by GitHub Pages: plain browser JavaScript.
+    files: ["docs/**/*.js"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "script",
+      globals: globals.browser,
+    },
+  },
+  {
     files: ["*.config.{ts,js}", "e2e/**/*.ts", "scripts/**/*.{js,mjs}"],
     languageOptions: {
       globals: globals.node,
