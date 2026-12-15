@@ -6,6 +6,8 @@ All notable changes to VideoVault are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
 ### Fixed
 
 - Cancel and Pause now really stop a download. Before, the process doing the actual download
@@ -53,6 +55,7 @@ All notable changes to VideoVault are listed here. The format follows
 
 - First release.
 
-[Unreleased]: https://github.com/kareraolivier/downloader-app/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kareraolivier/downloader-app/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kareraolivier/downloader-app/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kareraolivier/downloader-app/compare/05e1aca...v0.2.0
 [0.1.0]: https://github.com/kareraolivier/downloader-app/commit/05e1aca
