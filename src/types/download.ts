@@ -68,14 +68,10 @@ export interface DownloadOptions {
   filename_template: string | null;
   /** Explicit yt-dlp format id; overrides `quality` when set. */
   format_id: string | null;
-  /** Download every item when the URL points at a playlist. */
-  playlist: boolean;
   /** Per-download speed cap in KiB/s; falls back to the global setting. */
   max_speed_kbps: number | null;
   /** Overrides the global download directory when set. */
   output_dir: string | null;
-  /** Folder created inside the download directory, e.g. a playlist's title. */
-  output_subdir: string | null;
   download_thumbnail_file: boolean;
   /** yt-dlp `--restrict-filenames`. */
   restrict_filenames: boolean;
@@ -166,10 +162,8 @@ export const DEFAULT_DOWNLOAD_OPTIONS: DownloadOptions = {
   subtitle_langs: null,
   filename_template: null,
   format_id: null,
-  playlist: false,
   max_speed_kbps: null,
   output_dir: null,
-  output_subdir: null,
   download_thumbnail_file: false,
   restrict_filenames: false,
 };

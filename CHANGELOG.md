@@ -6,6 +6,25 @@ All notable changes to VideoVault are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Cancel and Pause now really stop a download. Before, the process doing the actual download
+  (and the ffmpeg it started) kept running, and the job could stay on "Downloading" forever.
+- Pausing a download while it was still starting no longer gets ignored.
+- Analyzing a link and starting a download are fast again. VideoVault now installs the unpacked
+  yt-dlp build, which starts in a fraction of a second instead of 10–20 seconds on macOS, and
+  analysis no longer lists the whole playlist first.
+- The window no longer freezes while a download starts.
+
+### Added
+
+- Pause all and Cancel all on the Downloads page. Each download's Cancel button is now labelled.
+
+### Removed
+
+- Whole-playlist downloads. A link to a video inside a playlist downloads that video only; a
+  link to a whole YouTube playlist or channel is refused in batch mode.
+
 ## [0.2.0] - 2026-12-14
 
 ### Fixed

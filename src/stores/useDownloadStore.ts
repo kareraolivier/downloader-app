@@ -35,7 +35,7 @@ interface DownloadState {
     options?: DownloadOptionsInput,
     metadata?: VideoMetadataInput,
   ) => Promise<string>;
-  /** Queues many downloads in one backend call (playlists, batches). */
+  /** Queues many downloads in one backend call (a batch of links). */
   startMany: (items: StartDownloadItem[]) => Promise<StartDownloadResult[]>;
   pause: (id: string) => Promise<void>;
   resume: (id: string) => Promise<void>;
@@ -44,6 +44,29 @@ interface DownloadState {
   remove: (id: string) => Promise<void>;
   /** Removes every finished, failed and cancelled job from the active list. */
   clearFinished: () => Promise<void>;
+  /** Pauses every queued and running job; resolves with how many failed. */
+  pauseAll: () => Promise<number>;
+  /** Cancels every unfinished job, deleting partial files; resolves with how many failed. */
+  cancelAll: () => Promise<number>;
+}
+
+/**
+ * Applies `action` to waiting jobs before running ones: stopping a running job
+ * frees a slot, and the backend would otherwise start a queued job in it only
+ * for that job to be stopped a moment later.
+ */
+async function stopInOrder(
+  items: DownloadProgress[],
+  action: (id: string) => Promise<void>,
+): Promise<number> {
+  const waiting = items.filter((item) => item.status !== "downloading");
+  const running = items.filter((item) => item.status === "downloading");
+  let failed = 0;
+  for (const group of [waiting, running]) {
+    const results = await Promise.allSettled(group.map((item) => action(item.id)));
+    failed += results.filter((result) => result.status === "rejected").length;
+  }
+  return failed;
 }
 
 export const useDownloadStore = create<DownloadState>()((set, get) => ({
@@ -119,6 +142,18 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
       return { items };
     });
   },
+
+  pauseAll: () =>
+    stopInOrder(
+      Object.values(get().items).filter((item) => isActiveStatus(item.status)),
+      pauseDownload,
+    ),
+
+  cancelAll: () =>
+    stopInOrder(
+      Object.values(get().items).filter((item) => !isTerminalStatus(item.status)),
+      cancelDownload,
+    ),
 }));
 
 /** Oldest first, matching the backend's own ordering for `list_downloads`. */

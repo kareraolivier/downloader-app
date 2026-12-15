@@ -210,17 +210,6 @@ export function DownloadOptionsPanel({
             checked={options.audio_only}
             onCheckedChange={(audio_only) => onChange({ audio_only })}
           />
-          <ToggleRow
-            id="playlist"
-            label="Download the whole playlist"
-            hint={
-              info?.playlist_count
-                ? `This link contains ${info.playlist_count} items.`
-                : "Applies when the link points at a playlist, album or channel."
-            }
-            checked={options.playlist}
-            onCheckedChange={(playlist) => onChange({ playlist })}
-          />
         </TabsContent>
 
         <TabsContent value="subtitles" className="space-y-1">

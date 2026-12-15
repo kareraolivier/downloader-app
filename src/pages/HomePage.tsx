@@ -37,7 +37,7 @@ import { describeDiskWarning, useDownloadLauncher } from "@/hooks/useDownloadLau
 import { readClipboardUrl } from "@/services/clipboard";
 import { useAnalyzeStore } from "@/stores/useAnalyzeStore";
 import { useUiStore } from "@/stores/useUiStore";
-import { estimateTotalSize } from "@/utils/estimate";
+import { estimateSize } from "@/utils/estimate";
 import { formatBytes, formatRelativeDate } from "@/utils/format";
 import { extractUrls, isValidUrl, parseBatchInput, siteLabel } from "@/utils/url";
 
@@ -71,7 +71,7 @@ export function HomePage() {
   const { launch, busy, warning, confirmWarning, dismissWarning } = useDownloadLauncher();
 
   const batch = useMemo(() => parseBatchInput(batchText), [batchText]);
-  const estimate = useMemo(() => (info ? estimateTotalSize(info, options) : null), [info, options]);
+  const estimate = useMemo(() => (info ? estimateSize(info, options) : null), [info, options]);
 
   const runAnalyze = useCallback(
     (candidate?: string) => {
@@ -136,15 +136,10 @@ export function HomePage() {
 
   const startSingle = () => {
     if (!info) return;
-    const wholeList = options.playlist && info.playlist_count !== null;
     void launch({
-      // For a playlist, `webpage_url` is its first video; keep the list link.
-      urls: [wholeList ? url : info.webpage_url || url],
+      // For a playlist link, `webpage_url` is the video that was analyzed.
+      urls: [info.webpage_url || url],
       options,
-      playlist:
-        wholeList && info.playlist_entries.length > 0
-          ? { title: info.playlist_title, entries: info.playlist_entries }
-          : undefined,
       metadata: {
         title: info.title,
         thumbnail: info.thumbnail,
@@ -275,7 +270,7 @@ export function HomePage() {
                 onClick={() => setBatchMode(!batchMode)}
               >
                 <Layers />
-                {batchMode ? "Batch mode on" : "Batch / playlist mode"}
+                {batchMode ? "Batch mode on" : "Batch mode"}
               </Button>
               {batchMode && (
                 <Button size="sm" onClick={startBatch} loading={busy}>
@@ -318,11 +313,7 @@ export function HomePage() {
 
           <div className="glass-panel flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="min-w-0">
-              <p className="text-sm font-medium text-foreground">
-                {options.playlist && info.playlist_count
-                  ? `Ready to download ${info.playlist_count} items`
-                  : "Ready to download"}
-              </p>
+              <p className="text-sm font-medium text-foreground">Ready to download</p>
               <p className="text-xs text-muted-foreground">
                 Estimated size {estimate === null ? "unknown" : formatBytes(estimate)} · saving as{" "}
                 {options.audio_only || options.quality === "audio"

@@ -139,7 +139,7 @@ impl DownloadManager {
             .expect("one request yields one result")
     }
 
-    /// Queues many downloads at once (a playlist, a batch of links) with a
+    /// Queues many downloads at once (a batch of links) with a
     /// single queue-changed event, then starts as many as the limit allows.
     /// Results are in request order; one bad item does not stop the others.
     pub fn enqueue_many(app: &AppHandle, requests: Vec<EnqueueRequest>) -> Vec<AppResult<String>> {
@@ -167,9 +167,8 @@ impl DownloadManager {
                 let mut jobs = state.jobs.lock();
                 let mut job = job;
                 // Reserve a non-colliding filename up front; yt-dlp cannot
-                // auto-rename. Whole-playlist jobs write many files, so they
-                // keep the template instead of one fixed name.
-                if settings.auto_rename_duplicates && !job.options.playlist {
+                // auto-rename.
+                if settings.auto_rename_duplicates {
                     let dir = PathBuf::from(&job.output_dir);
                     let reserved: std::collections::HashSet<String> = jobs
                         .values()
@@ -214,7 +213,7 @@ impl DownloadManager {
                 DownloadStatus::Downloading => {
                     job.pause_requested = true;
                     if let Some(child) = job.child.as_mut() {
-                        let _ = child.kill();
+                        binaries::kill_tree(child);
                     }
                     // The monitor thread finalizes the transition to Paused.
                     None
@@ -301,7 +300,7 @@ impl DownloadManager {
 
             match job.child.as_mut() {
                 Some(child) => {
-                    let _ = child.kill();
+                    binaries::kill_tree(child);
                     job.touch();
                     // The monitor thread performs cleanup once the process exits.
                     (false, job.progress())
@@ -447,7 +446,7 @@ impl DownloadManager {
         let mut jobs = state.jobs.lock();
         for job in jobs.values_mut() {
             if let Some(child) = job.child.as_mut() {
-                let _ = child.kill();
+                binaries::kill_tree(child);
             }
             if job.status == DownloadStatus::Downloading || job.status == DownloadStatus::Queued {
                 // Persist so the next launch can offer a resume.
@@ -561,21 +560,51 @@ fn spawn_job(app: &AppHandle, settings: &AppSettings, plan: &StartPlan) -> AppRe
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    // A pause or cancel may have landed while the process was starting.
+    // A pause or cancel may have landed while the process was starting; `cancel`
+    // already finalized the job, a pause is finalized here.
+    enum Start {
+        Running,
+        Abandoned,
+        Paused(Box<DownloadProgress>),
+    }
     let state = app.state::<AppState>();
-    {
+    let mut unattached = Some(child);
+    let start = {
         let mut jobs = state.jobs.lock();
         match jobs.get_mut(&plan.id) {
-            Some(job) if job.run_token == plan.run_token && !job.cancel_requested => {
-                job.stage = DownloadStage::Downloading;
-                job.child = Some(child);
+            Some(job) if job.run_token != plan.run_token || job.cancel_requested => {
+                Start::Abandoned
+            }
+            Some(job) if job.pause_requested => {
+                job.status = DownloadStatus::Paused;
+                job.stage = DownloadStage::Waiting;
+                job.pause_requested = false;
+                job.resume = true;
                 job.touch();
+                Start::Paused(Box::new(job.progress()))
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(());
+            Some(job) => {
+                job.stage = DownloadStage::Downloading;
+                job.child = unattached.take();
+                job.touch();
+                Start::Running
             }
+            None => Start::Abandoned,
+        }
+    };
+    if let Some(mut child) = unattached {
+        binaries::kill_tree(&mut child);
+        let _ = child.wait();
+    }
+    match start {
+        Start::Running => {}
+        Start::Abandoned => return Ok(()),
+        Start::Paused(progress) => {
+            let _ = persist_pending(app, &plan.id);
+            emit_progress(app, &progress);
+            emit_queue_changed(app);
+            DownloadManager::pump(app);
+            return Ok(());
         }
     }
 
@@ -1043,17 +1072,7 @@ fn prepare_job(
         .map(str::trim)
         .filter(|d| !d.is_empty())
         .unwrap_or(settings.download_dir.as_str());
-    let mut target = PathBuf::from(requested_dir);
-    if let Some(subdir) = options
-        .output_subdir
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-    {
-        // A single sanitized component: a playlist title can never climb out.
-        target.push(security::sanitize_filename(subdir));
-    }
-    let output_dir = security::prepare_output_dir(&target.to_string_lossy())?;
+    let output_dir = security::prepare_output_dir(requested_dir)?;
 
     if !checked_dirs.contains(&output_dir) {
         ensure_disk_space(&output_dir, metadata.filesize)?;

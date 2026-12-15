@@ -3,13 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DownloadOptions, VideoFormat, VideoInfo } from "@/types";
 import { DEFAULT_DOWNLOAD_OPTIONS } from "@/types";
 
-import {
-  bestAudioFormat,
-  estimateSize,
-  estimateTotalSize,
-  maxHeightFor,
-  pickVideoFormat,
-} from "./estimate";
+import { bestAudioFormat, estimateSize, maxHeightFor, pickVideoFormat } from "./estimate";
 
 function format(partial: Partial<VideoFormat> & { format_id: string }): VideoFormat {
   return {
@@ -66,7 +60,6 @@ const info: VideoInfo = {
   available_qualities: ["2160p", "1080p", "720p"],
   playlist_title: null,
   playlist_count: null,
-  playlist_entries: [],
 };
 
 const options = (patch: Partial<DownloadOptions> = {}): DownloadOptions => ({
@@ -133,16 +126,6 @@ describe("estimateSize", () => {
 
   it("returns null when there are no formats at all", () => {
     expect(estimateSize({ ...info, formats: [] }, options())).toBeNull();
-  });
-});
-
-describe("estimateTotalSize", () => {
-  it("multiplies across a playlist only when the playlist option is on", () => {
-    const playlist: VideoInfo = { ...info, playlist_count: 4 };
-    expect(estimateTotalSize(playlist, options({ quality: "1080p" }))).toBe(2_200_000);
-    expect(estimateTotalSize(playlist, options({ quality: "1080p", playlist: true }))).toBe(
-      8_800_000,
-    );
   });
 });
 

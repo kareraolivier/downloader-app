@@ -23,7 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SimpleTooltip } from "@/components/ui/tooltip";
 import { favoriteCandidates, useAnalyzeStore } from "@/stores/useAnalyzeStore";
 import type { DownloadOptions, VideoInfo } from "@/types";
-import { estimateTotalSize, selectedFormat } from "@/utils/estimate";
+import { estimateSize, selectedFormat } from "@/utils/estimate";
 import {
   formatBitrate,
   formatBytes,
@@ -68,7 +68,7 @@ export function VideoDetails({ info, options }: VideoDetailsProps) {
   );
   const audioFormats = useMemo(() => info.formats.filter((format) => format.is_audio_only), [info]);
   const highlighted = selectedFormat(info, options);
-  const estimate = estimateTotalSize(info, options);
+  const estimate = estimateSize(info, options);
 
   const manualSubtitles = info.subtitles.filter((track) => !track.auto_generated);
   const autoSubtitles = info.subtitles.filter((track) => track.auto_generated);
@@ -97,12 +97,6 @@ export function VideoDetails({ info, options }: VideoDetailsProps) {
                 Live
               </Badge>
             )}
-            {info.playlist_count !== null && (
-              <Badge variant="neutral">
-                <ListVideo />
-                Playlist · {info.playlist_count} items
-              </Badge>
-            )}
             {highlighted && (
               <Badge variant="outline">
                 {highlighted.quality_label} · {highlighted.ext}
@@ -114,9 +108,16 @@ export function VideoDetails({ info, options }: VideoDetailsProps) {
             {info.title}
           </h2>
 
-          {info.playlist_title && (
-            <p className="text-sm text-muted-foreground">
-              From playlist <span className="text-foreground">{info.playlist_title}</span>
+          {(info.playlist_title || info.playlist_count !== null) && (
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <ListVideo className="size-4 shrink-0" />
+              <span>
+                From playlist{" "}
+                {info.playlist_title && (
+                  <span className="text-foreground">{info.playlist_title}</span>
+                )}
+                {" · only this video will be downloaded"}
+              </span>
             </p>
           )}
 

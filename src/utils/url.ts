@@ -118,10 +118,21 @@ export function parseBatchInput(text: string): { urls: string[]; invalid: string
   return { urls, invalid };
 }
 
-/** Heuristic used to decide whether a playlist toggle is worth offering. */
-export function looksLikePlaylist(raw: string): boolean {
+/** YouTube channel pages and their tabs, e.g. `/@name`, `/channel/UC…/videos`. */
+const YOUTUBE_CHANNEL_PATH =
+  /^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)(\/(videos|shorts|streams|playlists|featured))?\/?$/i;
+
+/**
+ * True for a YouTube link to a whole playlist or channel rather than to one
+ * video. Playlists are not downloaded as a whole, so such a link has no single
+ * video to fetch. A video opened inside a playlist (`watch?v=…&list=…`) is a
+ * single video and does not count.
+ */
+export function isYouTubeListLink(raw: string): boolean {
   const url = parseUrl(raw);
   if (!url) return false;
-  if (url.searchParams.has("list")) return true;
-  return /\/(playlist|album|sets|channel|user|@[^/]+)(\/|$)/i.test(url.pathname);
+  const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, "");
+  if (host !== "youtube.com") return false;
+  if (url.pathname.toLowerCase() === "/playlist") return true;
+  return YOUTUBE_CHANNEL_PATH.test(url.pathname);
 }

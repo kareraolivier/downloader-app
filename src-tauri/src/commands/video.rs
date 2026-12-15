@@ -2,7 +2,7 @@
 
 use tauri::{AppHandle, Manager};
 
-use crate::models::{PlaylistExpansion, VideoInfo};
+use crate::models::VideoInfo;
 use crate::services::{security, ytdlp};
 use crate::state::AppState;
 
@@ -18,17 +18,6 @@ pub async fn analyze_url(app: AppHandle, url: String) -> CommandResult<VideoInfo
     tauri::async_runtime::spawn_blocking(move || ytdlp::analyze_url(&url, &settings))
         .await
         .map_err(|e| format!("Analysis task failed: {e}"))?
-        .map_err(to_message)
-}
-
-/// Lists every video of a playlist so each can be queued as its own download.
-/// A URL that is not a playlist yields no entries.
-#[tauri::command]
-pub async fn expand_playlist(app: AppHandle, url: String) -> CommandResult<PlaylistExpansion> {
-    let settings = app.state::<AppState>().settings();
-    tauri::async_runtime::spawn_blocking(move || ytdlp::expand_playlist(&url, &settings))
-        .await
-        .map_err(|e| format!("Playlist task failed: {e}"))?
         .map_err(to_message)
 }
 

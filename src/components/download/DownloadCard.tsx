@@ -170,10 +170,12 @@ export function DownloadCard({ item }: { item: DownloadProgress }) {
 
               <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-0.5">
                 {canPause && (
-                  <Button size="sm" variant="secondary" onClick={actions.pause}>
-                    <Pause />
-                    Pause
-                  </Button>
+                  <SimpleTooltip label="Stop for now and keep the partial file to resume later">
+                    <Button size="sm" variant="secondary" onClick={actions.pause}>
+                      <Pause />
+                      Pause
+                    </Button>
+                  </SimpleTooltip>
                 )}
                 {canResume && (
                   <Button size="sm" variant="secondary" onClick={actions.resume}>
@@ -200,10 +202,15 @@ export function DownloadCard({ item }: { item: DownloadProgress }) {
                   </>
                 )}
                 {!finished && (
-                  <SimpleTooltip label="Cancel and delete partial files">
-                    <Button size="icon-sm" variant="ghost" onClick={actions.cancel}>
+                  <SimpleTooltip label="Stop for good and delete the partial file">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="hover:text-danger"
+                      onClick={actions.cancel}
+                    >
                       <X />
-                      <span className="sr-only">Cancel</span>
+                      Cancel
                     </Button>
                   </SimpleTooltip>
                 )}

@@ -55,6 +55,11 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 sha2 = "0.10"
 
+# Signals a download's whole process group, so cancel also stops the
+# processes yt-dlp starts (its PyInstaller child, ffmpeg).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 

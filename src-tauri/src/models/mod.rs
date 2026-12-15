@@ -9,4 +9,4 @@ pub use download::{
 };
 pub use history::HistoryEntry;
 pub use settings::{AppSettings, Theme};
-pub use video::{Chapter, PlaylistEntry, PlaylistExpansion, SubtitleTrack, VideoFormat, VideoInfo};
+pub use video::{Chapter, SubtitleTrack, VideoFormat, VideoInfo};

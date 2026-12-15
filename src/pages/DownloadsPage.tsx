@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Download, Inbox, ListChecks, Trash2 } from "lucide-react";
+import { Download, Inbox, ListChecks, Pause, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -8,6 +8,14 @@ import { EmptyState } from "@/components/EmptyState";
 import { PageHeader } from "@/components/PageHeader";
 import { DownloadCard } from "@/components/download/DownloadCard";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toErrorMessage } from "@/services/tauri";
 import {
@@ -45,13 +53,19 @@ function matches(item: DownloadProgress, filter: Filter): boolean {
 export function DownloadsPage() {
   const items = useDownloadStore(selectDownloadItems);
   const clearFinished = useDownloadStore((state) => state.clearFinished);
+  const pauseAll = useDownloadStore((state) => state.pauseAll);
+  const cancelAll = useDownloadStore((state) => state.cancelAll);
   const [filter, setFilter] = useState<Filter>("all");
+  const [confirmCancelAll, setConfirmCancelAll] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const all = useMemo(() => sortDownloads(items), [items]);
   const visible = useMemo(() => all.filter((item) => matches(item, filter)), [all, filter]);
   const counts = useMemo(() => countByStatus(items), [items]);
   const finishedCount = all.filter((item) => isTerminalStatus(item.status)).length;
+  const activeCount = all.filter((item) => isActiveStatus(item.status)).length;
+  const unfinishedCount = all.length - finishedCount;
   const totalDownloaded = all.reduce((sum, item) => sum + (item.downloaded_bytes ?? 0), 0);
 
   const virtualizer = useVirtualizer({
@@ -73,6 +87,21 @@ export function DownloadsPage() {
     }
   };
 
+  const onPauseAll = async () => {
+    setStopping(true);
+    const failed = await pauseAll();
+    setStopping(false);
+    if (failed > 0) toast.error(`Could not pause ${failed} download${failed === 1 ? "" : "s"}`);
+  };
+
+  const onCancelAll = async () => {
+    setStopping(true);
+    const failed = await cancelAll();
+    setStopping(false);
+    setConfirmCancelAll(false);
+    if (failed > 0) toast.error(`Could not cancel ${failed} download${failed === 1 ? "" : "s"}`);
+  };
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -83,11 +112,37 @@ export function DownloadsPage() {
             : `${counts.downloading} downloading · ${counts.queued} queued · ${counts.paused} paused · ${formatBytes(totalDownloaded)} transferred`
         }
         actions={
-          finishedCount > 0 ? (
-            <Button variant="secondary" size="sm" onClick={() => void onClearFinished()}>
-              <Trash2 />
-              Clear finished
-            </Button>
+          all.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {activeCount > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={stopping}
+                  onClick={() => void onPauseAll()}
+                >
+                  <Pause />
+                  Pause all
+                </Button>
+              )}
+              {unfinishedCount > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={stopping}
+                  onClick={() => setConfirmCancelAll(true)}
+                >
+                  <X />
+                  Cancel all
+                </Button>
+              )}
+              {finishedCount > 0 && (
+                <Button variant="secondary" size="sm" onClick={() => void onClearFinished()}>
+                  <Trash2 />
+                  Clear finished
+                </Button>
+              )}
+            </div>
           ) : null
         }
       />
@@ -157,6 +212,29 @@ export function DownloadsPage() {
           </div>
         </div>
       )}
+
+      <Dialog open={confirmCancelAll} onOpenChange={setConfirmCancelAll}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Cancel {unfinishedCount} download{unfinishedCount === 1 ? "" : "s"}?
+            </DialogTitle>
+            <DialogDescription>
+              Every queued, running and paused download stops and its partial file is deleted.
+              Finished downloads are not affected. To keep the progress, pause them instead.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirmCancelAll(false)}>
+              Keep downloading
+            </Button>
+            <Button variant="danger" loading={stopping} onClick={() => void onCancelAll()}>
+              <X />
+              Cancel all
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

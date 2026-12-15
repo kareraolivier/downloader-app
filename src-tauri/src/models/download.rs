@@ -180,15 +180,10 @@ pub struct DownloadOptions {
     pub filename_template: Option<String>,
     /// Explicit yt-dlp format id; overrides `quality` when set.
     pub format_id: Option<String>,
-    /// Download every item when the URL points at a playlist.
-    pub playlist: bool,
     /// Per-download speed cap; falls back to the global setting when `None`.
     pub max_speed_kbps: Option<u64>,
     /// Overrides the global download directory when set.
     pub output_dir: Option<String>,
-    /// Folder created inside the download directory, e.g. a playlist's title.
-    /// Sanitized to a single path component before use.
-    pub output_subdir: Option<String>,
     pub download_thumbnail_file: bool,
     /// Restrict filenames to ASCII (yt-dlp `--restrict-filenames`).
     pub restrict_filenames: bool,
@@ -208,10 +203,8 @@ impl Default for DownloadOptions {
             subtitle_langs: None,
             filename_template: None,
             format_id: None,
-            playlist: false,
             max_speed_kbps: None,
             output_dir: None,
-            output_subdir: None,
             download_thumbnail_file: false,
             restrict_filenames: false,
         }

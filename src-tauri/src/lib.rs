@@ -65,6 +65,7 @@ pub fn run() {
             }
             let _ = store.save_settings(&settings);
             let settings_auto_update = settings.auto_update_ytdlp;
+            let warm_up_settings = settings.clone();
 
             app.manage(AppState::new(Arc::clone(&store), settings));
 
@@ -72,9 +73,7 @@ pub fn run() {
             // so the user can resume or discard it.
             DownloadManager::restore_pending(&handle);
 
-            if settings_auto_update {
-                spawn_ytdlp_auto_update(handle.clone());
-            }
+            spawn_ytdlp_background_work(handle.clone(), warm_up_settings, settings_auto_update);
 
             #[cfg(desktop)]
             setup_tray(&handle)?;
@@ -98,7 +97,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::video::analyze_url,
             commands::video::validate_url,
-            commands::video::expand_playlist,
             commands::downloads::start_download,
             commands::downloads::start_downloads,
             commands::downloads::pause_download,
@@ -132,13 +130,18 @@ pub fn run() {
 /// Emitted after the background yt-dlp install/update so the UI re-checks.
 pub const EVENT_DEPENDENCIES_CHANGED: &str = "dependencies-changed";
 
-/// Installs or refreshes the managed yt-dlp off the main thread. Failures
-/// (offline, GitHub down) are silent: the next launch tries again, and an
-/// installed system yt-dlp keeps working meanwhile.
-fn spawn_ytdlp_auto_update(app: AppHandle) {
+/// Off the main thread: probes the yt-dlp in use so the first analysis does
+/// not wait for it, then (if enabled) installs or refreshes the managed copy.
+/// Update failures (offline, GitHub down) are silent: the next launch tries
+/// again, and the yt-dlp already installed keeps working meanwhile.
+fn spawn_ytdlp_background_work(app: AppHandle, settings: models::AppSettings, auto_update: bool) {
     std::thread::Builder::new()
         .name("vv-ytdlp-update".to_string())
         .spawn(move || {
+            services::ytdlp::warm_up(&settings);
+            if !auto_update {
+                return;
+            }
             if let Some(result) = services::ytdlp_install::auto_update() {
                 use tauri::Emitter;
                 match result {

@@ -75,11 +75,3 @@ export function estimateSize(info: VideoInfo, options: DownloadOptions): number 
   if (primarySize === null) return audioSize;
   return primarySize + (audioSize ?? 0);
 }
-
-/** Multiplies a single-item estimate across a playlist. */
-export function estimateTotalSize(info: VideoInfo, options: DownloadOptions): number | null {
-  const single = estimateSize(info, options);
-  if (single === null) return null;
-  const count = options.playlist ? (info.playlist_count ?? 1) : 1;
-  return single * Math.max(1, count);
-}

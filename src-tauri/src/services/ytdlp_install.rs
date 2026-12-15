@@ -3,9 +3,22 @@
 //! YouTube changes often enough that a yt-dlp more than a few weeks old starts
 //! failing with HTTP 403. Distribution packages (Homebrew, apt, winget) lag
 //! behind and refuse `yt-dlp -U`, so VideoVault keeps its own copy of the
-//! official release binary in `{app_data}/videovault/bin` and keeps it current.
-//! [`binaries::resolve_executable`] prefers that copy over anything on `PATH`;
-//! a path set explicitly in Settings still wins over both.
+//! official release in `{app_data}/videovault/bin` and keeps it current.
+//! [`ytdlp::resolve_binary`] prefers that copy over anything on `PATH`; a path
+//! set explicitly in Settings still wins over both.
+//!
+//! ## Unpacked builds
+//! The single-file release binaries are PyInstaller archives that unpack
+//! themselves into a fresh temporary folder on every launch. On macOS that
+//! costs 10–20 s per run (every unpacked library is scanned again), and the app
+//! launches yt-dlp for every analysis and every download. The official
+//! "unpacked" zip builds start in a fraction of a second, so they are used
+//! wherever the OS can extract a zip; the single file is the fallback.
+//!
+//! Each unpacked version lives in its own folder under `yt-dlp-builds/`, named
+//! after its checksum, and `yt-dlp-builds/current` names the active one. An
+//! update never touches files a running download may still be loading; old
+//! folders are removed on a later update.
 //!
 //! Every download is checked against the release's `SHA2-256SUMS` before it
 //! replaces anything, and is run once (`--version`) before it is trusted.
@@ -14,6 +27,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use super::binaries;
@@ -33,6 +47,42 @@ const MAX_BINARY_BYTES: u64 = 200 * 1024 * 1024;
 
 /// File touched after every successful check, so restarts don't re-check.
 const STAMP_FILE: &str = ".last-update-check";
+/// Touched when installing an unpacked build failed, so a machine that cannot
+/// extract it does not download it again on every launch.
+const UNPACKED_FAILED_FILE: &str = ".unpacked-install-failed";
+/// Folder of unpacked builds, one subfolder per version.
+const BUILDS_DIR: &str = "yt-dlp-builds";
+/// File in [`BUILDS_DIR`] holding the name of the active build's folder.
+const CURRENT_FILE: &str = "current";
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The startup check and the Settings button must not install at the same time.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+/// Name of the official unpacked (zip) release asset for this platform.
+pub fn unpacked_asset_name() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("yt-dlp_macos.zip")
+    } else if cfg!(target_os = "windows") {
+        if cfg!(target_arch = "aarch64") {
+            Some("yt-dlp_win_arm64.zip")
+        } else if cfg!(target_arch = "x86") {
+            Some("yt-dlp_win_x86.zip")
+        } else {
+            Some("yt-dlp_win.zip")
+        }
+    } else if cfg!(target_os = "linux") {
+        if cfg!(target_arch = "aarch64") {
+            Some("yt-dlp_linux_aarch64.zip")
+        } else if cfg!(target_arch = "x86_64") {
+            Some("yt-dlp_linux.zip")
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
 
 /// Name of the official release asset for this platform, if there is one.
 pub fn asset_name() -> Option<&'static str> {
@@ -60,19 +110,84 @@ pub fn asset_name() -> Option<&'static str> {
     }
 }
 
-/// Where the managed binary lives, once [`binaries::set_managed_dir`] ran.
+/// Where the single-file managed binary lives, once
+/// [`binaries::set_managed_dir`] ran.
 pub fn managed_binary() -> Option<PathBuf> {
     binaries::managed_dir().map(|dir| dir.join(binaries::exe_name(ytdlp::BINARY_NAME)))
 }
 
-/// True when `path` is the app-managed copy.
+/// The active unpacked build's executable, if one is installed.
+pub fn unpacked_binary() -> Option<PathBuf> {
+    let builds = binaries::managed_dir()?.join(BUILDS_DIR);
+    let current = std::fs::read_to_string(builds.join(CURRENT_FILE)).ok()?;
+    let name = current.trim();
+    // The pointer only ever names a direct subfolder.
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return None;
+    }
+    find_launcher(&builds.join(name))
+}
+
+/// True when `path` is a copy VideoVault installed (unpacked or single file).
 pub fn is_managed(path: &Path) -> bool {
-    managed_binary().is_some_and(|managed| managed == path)
+    binaries::managed_dir().is_some_and(|dir| path.starts_with(dir))
+}
+
+/// The executable at the top of an unpacked build, next to `_internal`.
+fn find_launcher(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            name.starts_with(ytdlp::BINARY_NAME)
+                && (!cfg!(windows) || name.ends_with(".exe"))
+                && binaries::is_executable_file(path)
+        })
 }
 
 /// Installs the managed copy if it is missing, otherwise updates it.
 /// Returns a one-line summary for the UI.
+///
+/// The fast unpacked build is preferred; the single file is used only where
+/// that build cannot be installed.
 pub fn install_or_update() -> AppResult<String> {
+    let _installing = INSTALL_LOCK.lock();
+    let dir = binaries::managed_dir()
+        .ok_or_else(|| AppError::other("The app data folder is not available"))?
+        .to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+
+    if unpacked_supported() {
+        match install_or_update_unpacked(&dir) {
+            Ok(message) => {
+                let _ = std::fs::remove_file(dir.join(UNPACKED_FAILED_FILE));
+                touch_stamp(&dir);
+                // The slow single file is no longer used.
+                if let Some(single) = managed_binary() {
+                    let _ = std::fs::remove_file(single);
+                }
+                return Ok(message);
+            }
+            Err(error) => {
+                let _ = std::fs::write(dir.join(UNPACKED_FAILED_FILE), error.to_string());
+                // An unpacked build is still installed: keep using it and
+                // report why it could not be updated.
+                if unpacked_binary().is_some() {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    install_or_update_single_file()
+}
+
+/// [`install_or_update`] for the single-file build.
+fn install_or_update_single_file() -> AppResult<String> {
     let managed =
         managed_binary().ok_or_else(|| AppError::other("The app data folder is not available"))?;
 
@@ -96,36 +211,214 @@ pub fn install_or_update() -> AppResult<String> {
     };
 
     if result.is_ok() {
-        touch_stamp(&managed);
+        if let Some(dir) = managed.parent() {
+            touch_stamp(dir);
+        }
     }
     result
 }
 
 /// Background check run at startup: installs or updates the managed copy at
 /// most every [`CHECK_INTERVAL`]. Returns `Some(summary)` when it did anything.
+///
+/// A machine still on the slow single-file build switches to the unpacked one
+/// right away instead of waiting for the next scheduled check.
 pub fn auto_update() -> Option<AppResult<String>> {
-    let managed = managed_binary()?;
-    asset_name()?;
-    let installed = binaries::is_executable_file(&managed);
-    if installed && !check_due(&managed) {
+    let dir = binaries::managed_dir()?;
+    asset_name().or(unpacked_asset_name())?;
+
+    let has_unpacked = unpacked_binary().is_some();
+    let installed =
+        has_unpacked || managed_binary().is_some_and(|m| binaries::is_executable_file(&m));
+    let switch_to_unpacked = unpacked_supported()
+        && !has_unpacked
+        && older_than(&dir.join(UNPACKED_FAILED_FILE), CHECK_INTERVAL);
+
+    if installed && !switch_to_unpacked && !older_than(&dir.join(STAMP_FILE), CHECK_INTERVAL) {
         return None;
     }
     Some(install_or_update())
 }
 
-fn check_due(managed: &Path) -> bool {
-    let stamp = managed.with_file_name(STAMP_FILE);
-    let Ok(modified) = std::fs::metadata(stamp).and_then(|m| m.modified()) else {
+/// True when `file` is missing or was last modified at least `age` ago.
+fn older_than(file: &Path, age: Duration) -> bool {
+    let Ok(modified) = std::fs::metadata(file).and_then(|m| m.modified()) else {
         return true;
     };
     SystemTime::now()
         .duration_since(modified)
-        .map(|age| age >= CHECK_INTERVAL)
+        .map(|elapsed| elapsed >= age)
         .unwrap_or(true)
 }
 
-fn touch_stamp(managed: &Path) {
-    let _ = std::fs::write(managed.with_file_name(STAMP_FILE), b"");
+fn touch_stamp(dir: &Path) {
+    let _ = std::fs::write(dir.join(STAMP_FILE), b"");
+}
+
+/// True when this platform has an unpacked build and a way to extract it.
+fn unpacked_supported() -> bool {
+    unpacked_asset_name().is_some() && zip_extractor(Path::new("a.zip"), Path::new("out")).is_some()
+}
+
+/// Installs the latest unpacked build unless it is already the active one.
+fn install_or_update_unpacked(managed_dir: &Path) -> AppResult<String> {
+    let asset = unpacked_asset_name()
+        .ok_or_else(|| AppError::other("There is no unpacked yt-dlp build for this platform"))?;
+    let builds = managed_dir.join(BUILDS_DIR);
+    std::fs::create_dir_all(&builds)?;
+
+    let client = http_client()?;
+    let sums = fetch_text(&client, &format!("{RELEASE_BASE}/{CHECKSUMS_ASSET}"))?;
+    let expected = expected_checksum(&sums, asset).ok_or_else(|| {
+        AppError::other(format!(
+            "{asset} is missing from the yt-dlp release checksums"
+        ))
+    })?;
+    // Named after the archive's checksum, so an unchanged release is
+    // recognised without downloading it.
+    let build_name = format!("build-{}", &expected[..16]);
+    let build_dir = builds.join(&build_name);
+
+    let previous = unpacked_binary();
+    let before = previous.as_deref().and_then(ytdlp::cached_version);
+    if let Some(launcher) = find_launcher(&build_dir) {
+        set_current(&builds, &build_name)?;
+        remove_stale_builds(&builds, &build_name, None);
+        let version = ytdlp::cached_version(&launcher).unwrap_or_else(|| "?".to_string());
+        return Ok(match before {
+            Some(before) if before != version => {
+                format!("yt-dlp updated from {before} to {version}")
+            }
+            _ => format!("yt-dlp {version} is up to date"),
+        });
+    }
+
+    let bytes = fetch_bytes(&client, &format!("{RELEASE_BASE}/{asset}"))?;
+    let actual = hex_digest(&bytes);
+    if !actual.eq_ignore_ascii_case(&expected) {
+        return Err(AppError::other(format!(
+            "Downloaded yt-dlp failed its checksum (expected {expected}, got {actual})"
+        )));
+    }
+
+    let archive = builds.join(format!("{build_name}.zip.download"));
+    let staging = builds.join(format!(".{build_name}.partial"));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+    std::fs::write(&archive, &bytes)?;
+    let extracted = extract_zip(&archive, &staging);
+    let _ = std::fs::remove_file(&archive);
+    if let Err(error) = extracted {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let verified = find_launcher(&staging)
+        .ok_or_else(|| AppError::other("The yt-dlp archive has no executable"))
+        .and_then(|launcher| {
+            make_executable(&launcher)?;
+            ytdlp::version(&launcher).map_err(|error| {
+                AppError::other(format!(
+                    "The downloaded yt-dlp does not run on this system: {error}"
+                ))
+            })
+        });
+    let version = match verified {
+        Ok(version) => version,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+
+    let _ = std::fs::remove_dir_all(&build_dir);
+    std::fs::rename(&staging, &build_dir)?;
+    set_current(&builds, &build_name)?;
+    let previous_name = previous
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().to_string());
+    remove_stale_builds(&builds, &build_name, previous_name.as_deref());
+
+    Ok(match before {
+        Some(before) if before != version => format!("yt-dlp updated from {before} to {version}"),
+        Some(_) => format!("yt-dlp {version} is up to date"),
+        None => format!("yt-dlp {version} installed"),
+    })
+}
+
+/// Points `current` at `name`, replacing the pointer atomically.
+fn set_current(builds: &Path, name: &str) -> AppResult<()> {
+    let pointer = builds.join(CURRENT_FILE);
+    let staging = builds.join(format!("{CURRENT_FILE}.tmp"));
+    std::fs::write(&staging, name)?;
+    replace_file(&staging, &pointer)
+}
+
+/// Deletes every build except the active one and the one it replaced, which a
+/// download started before the update may still be running from. Folders in
+/// use (Windows) are left for the next update.
+fn remove_stale_builds(builds: &Path, keep: &str, previous: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(builds) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let is_build = name.starts_with("build-") || name.starts_with(".build-");
+        if !is_build || name == keep || Some(name.as_str()) == previous {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The OS's own zip extractor, as `(program, args)`. Using it avoids bundling
+/// a zip implementation, and these tools keep the executable bit.
+fn zip_extractor(archive: &Path, dest: &Path) -> Option<(PathBuf, Vec<String>)> {
+    let archive = archive.display().to_string();
+    let dest = dest.display().to_string();
+    if cfg!(target_os = "macos") {
+        let ditto = PathBuf::from("/usr/bin/ditto");
+        return ditto
+            .is_file()
+            .then(|| (ditto, vec!["-x".into(), "-k".into(), archive, dest]));
+    }
+    if cfg!(windows) {
+        // bsdtar ships with Windows 10 1803 and later.
+        let root = std::env::var_os("SystemRoot")?;
+        let tar = PathBuf::from(root).join("System32").join("tar.exe");
+        return tar
+            .is_file()
+            .then(|| (tar, vec!["-xf".into(), archive, "-C".into(), dest]));
+    }
+    if let Some(unzip) = binaries::find_executable(None, "unzip") {
+        return Some((
+            unzip,
+            vec!["-q".into(), "-o".into(), archive, "-d".into(), dest],
+        ));
+    }
+    binaries::find_executable(None, "bsdtar")
+        .map(|bsdtar| (bsdtar, vec!["-xf".into(), archive, "-C".into(), dest]))
+}
+
+fn extract_zip(archive: &Path, dest: &Path) -> AppResult<()> {
+    let (program, args) = zip_extractor(archive, dest)
+        .ok_or_else(|| AppError::other("No zip extractor is available on this system"))?;
+    let output = binaries::run_capture(&program, &args, EXTRACT_TIMEOUT)?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(AppError::other(format!(
+            "Could not unpack yt-dlp: {}",
+            output.failure_message()
+        )))
+    }
 }
 
 /// `yt-dlp -U` on the managed copy. Official binaries verify the update's
@@ -325,15 +618,13 @@ ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789  yt-dlp_macos
     /// Hits GitHub and YouTube: `cargo test -- --ignored --nocapture network`.
     #[test]
     #[ignore = "network: downloads yt-dlp and queries YouTube"]
-    fn network_install_then_analyze_playlist() {
+    fn network_install_then_analyze() {
         let temp = tempfile::tempdir().unwrap();
         binaries::set_managed_dir(temp.path().join("bin"));
 
         let first = install_or_update().unwrap();
         println!("{first}");
         assert!(first.contains("installed"), "{first}");
-        let managed = managed_binary().unwrap();
-        assert!(binaries::is_executable_file(&managed));
 
         let second = install_or_update().unwrap();
         println!("{second}");
@@ -341,22 +632,25 @@ ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789  yt-dlp_macos
 
         let settings = crate::models::AppSettings::default();
         let resolved = ytdlp::resolve_binary(&settings).unwrap();
-        assert_eq!(resolved, managed, "the managed copy must win over PATH");
+        assert!(is_managed(&resolved), "the managed copy must win over PATH");
+        if unpacked_supported() {
+            assert_eq!(Some(resolved.clone()), unpacked_binary());
+        }
+        println!("using {}", resolved.display());
         println!("env args: {:?}", ytdlp::environment_args(&resolved));
 
+        let started = std::time::Instant::now();
         let info = ytdlp::analyze_url(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI",
             &settings,
         )
         .unwrap();
         println!(
-            "{} | formats: {} | playlist: {:?} ({:?} entries)",
+            "{} | formats: {} | analyzed in {:?}",
             info.title,
             info.formats.len(),
-            info.playlist_title,
-            info.playlist_count
+            started.elapsed()
         );
-        assert!(info.playlist_entries.len() > 50);
         assert!(info.formats.iter().any(|f| f.height.unwrap_or(0) >= 1080));
     }
 

@@ -114,12 +114,6 @@ export const useAnalyzeStore = create<AnalyzeState>()(
           set((state) => ({
             info,
             analyzing: false,
-            // A playlist URL implies the user wants the whole list far more often
-            // than just its first entry.
-            options: {
-              ...state.options,
-              playlist: state.options.playlist || info.playlist_count !== null,
-            },
             recentUrls: [entry, ...state.recentUrls.filter((item) => item.url !== entry.url)].slice(
               0,
               MAX_RECENT_URLS,

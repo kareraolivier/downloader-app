@@ -1,7 +1,6 @@
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
-import { expandPlaylist } from "@/commands/video";
 import { getDiskSpace } from "@/commands/system";
 import { notify } from "@/services/notifications";
 import { TauriUnavailableError, toErrorMessage } from "@/services/tauri";
@@ -10,24 +9,18 @@ import { useSettingsStore } from "@/stores/useSettingsStore";
 import type {
   DiskSpace,
   DownloadOptionsInput,
-  PlaylistEntry,
   StartDownloadItem,
   VideoMetadataInput,
 } from "@/types";
 import { LOW_DISK_SPACE_BYTES, UNKNOWN_SIZE_ESTIMATE_BYTES } from "@/utils/constants";
 import { formatBytes } from "@/utils/format";
-import { looksLikePlaylist } from "@/utils/url";
+import { isYouTubeListLink } from "@/utils/url";
 
 export interface LaunchRequest {
   urls: string[];
   options?: DownloadOptionsInput;
   /** Only meaningful for a single URL; batch items get their metadata from yt-dlp. */
   metadata?: VideoMetadataInput;
-  /**
-   * Already-listed playlist for a single analyzed URL. Each entry becomes its own
-   * download, so the concurrency limit applies across the whole list.
-   */
-  playlist?: { title: string | null; entries: PlaylistEntry[] };
   /** Best-effort total size, used for the disk space check. */
   estimatedBytes?: number | null;
 }
@@ -40,31 +33,37 @@ export interface DiskWarning {
   insufficient: boolean;
 }
 
-/** Turns a listed playlist into one download per video, in its own folder. */
-export function playlistItems(
-  playlist: { title: string | null; entries: PlaylistEntry[] },
+export const LIST_LINK_ERROR =
+  "Playlists and channels can't be downloaded as a whole. Add links to individual videos.";
+
+/**
+ * One download per URL. Links to a whole YouTube playlist or channel are
+ * refused: yt-dlp would fetch every video of the list in one job.
+ */
+export function downloadItems(
+  urls: string[],
   options: DownloadOptionsInput | undefined,
-): StartDownloadItem[] {
-  const subdir = playlist.title?.trim() || null;
-  return playlist.entries.map((entry) => ({
-    url: entry.url,
-    // Each item is a single video; `playlist` would make yt-dlp re-expand it.
-    options: { ...options, playlist: false, output_subdir: subdir ?? options?.output_subdir },
-    metadata: {
-      title: entry.title,
-      thumbnail: entry.thumbnail,
-      uploader: entry.uploader,
-      duration: entry.duration,
-    },
-  }));
+  metadata: VideoMetadataInput | undefined,
+): { items: StartDownloadItem[]; rejected: string[] } {
+  const items: StartDownloadItem[] = [];
+  const rejected: string[] = [];
+  for (const [index, url] of urls.entries()) {
+    if (isYouTubeListLink(url)) {
+      rejected.push(`${url}: ${LIST_LINK_ERROR}`);
+      continue;
+    }
+    // Only the first URL of a batch can claim the analyzed metadata.
+    items.push({ url, options, metadata: index === 0 ? metadata : undefined });
+  }
+  return { items, rejected };
 }
 
 /**
  * Queues one or many URLs, with a disk space pre-flight check.
  *
- * Playlist links are listed first and queued video by video. The backend
- * performs the authoritative disk check and refuses impossible downloads; doing
- * it here too lets the user see the numbers and decide before jobs are created.
+ * The backend performs the authoritative disk check and refuses impossible
+ * downloads; doing it here too lets the user see the numbers and decide before
+ * jobs are created.
  */
 export function useDownloadLauncher() {
   const startMany = useDownloadStore((state) => state.startMany);
@@ -73,37 +72,12 @@ export function useDownloadLauncher() {
 
   const queue = useCallback(
     async (request: LaunchRequest) => {
-      const { urls, options, metadata, playlist } = request;
+      const { urls, options, metadata } = request;
       if (urls.length === 0) return;
 
       setBusy(true);
-      const failures: string[] = [];
-      const items: StartDownloadItem[] = [];
-
-      if (playlist && playlist.entries.length > 0) {
-        items.push(...playlistItems(playlist, options));
-      } else {
-        for (const [index, url] of urls.entries()) {
-          // A list link in a batch means "the whole list", same as when analyzed.
-          if (looksLikePlaylist(url)) {
-            try {
-              const expansion = await expandPlaylist(url);
-              if (expansion.entries.length > 0) {
-                items.push(...playlistItems(expansion, options));
-              } else {
-                // Nested lists (a channel's tabs): let one yt-dlp run walk them.
-                items.push({ url, options: { ...options, playlist: true } });
-              }
-              continue;
-            } catch (error) {
-              failures.push(`${url}: ${toErrorMessage(error)}`);
-              continue;
-            }
-          }
-          // Only the first URL of a batch can claim the analyzed metadata.
-          items.push({ url, options, metadata: index === 0 ? metadata : undefined });
-        }
-      }
+      const { items, rejected } = downloadItems(urls, options, metadata);
+      const failures: string[] = [...rejected];
 
       let queued = 0;
       if (items.length > 0) {
@@ -127,7 +101,7 @@ export function useDownloadLauncher() {
         });
         void notify({
           title: label,
-          body: playlist?.title ?? urls[0],
+          body: urls[0],
           enabled: useSettingsStore.getState().settings.notifications_enabled,
         });
       }
@@ -146,8 +120,7 @@ export function useDownloadLauncher() {
         return;
       }
 
-      // An estimate already covers the whole request (including playlist items);
-      // without one, guess per URL the way the backend does.
+      // Without an estimate, guess per URL the way the backend does.
       const requiredBytes = Math.max(
         request.estimatedBytes ?? UNKNOWN_SIZE_ESTIMATE_BYTES * request.urls.length,
         0,

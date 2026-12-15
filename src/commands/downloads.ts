@@ -27,7 +27,7 @@ export function startDownload(
 }
 
 /**
- * Queues many downloads in one call, e.g. every video of a playlist. Items fail
+ * Queues many downloads in one call, e.g. a batch of links. Items fail
  * individually; results come back in request order.
  */
 export function startDownloads(items: StartDownloadItem[]): Promise<StartDownloadResult[]> {

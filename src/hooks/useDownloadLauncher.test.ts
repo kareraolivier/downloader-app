@@ -1,43 +1,35 @@
 import { describe, expect, it } from "vitest";
 
-import type { PlaylistEntry } from "@/types";
+import { downloadItems, LIST_LINK_ERROR } from "./useDownloadLauncher";
 
-import { playlistItems } from "./useDownloadLauncher";
-
-const entry = (id: string, title: string): PlaylistEntry => ({
-  id,
-  url: `https://www.youtube.com/watch?v=${id}`,
-  title,
-  duration: 60,
-  thumbnail: null,
-  uploader: "Someone",
-});
-
-describe("playlistItems", () => {
-  it("queues one single-video download per entry, in the playlist's folder", () => {
-    const items = playlistItems(
-      { title: "Road trip", entries: [entry("a", "First"), entry("b", "Second")] },
-      { quality: "720p", playlist: true },
+describe("downloadItems", () => {
+  it("queues one download per link and gives the metadata to the first only", () => {
+    const { items, rejected } = downloadItems(
+      ["https://www.youtube.com/watch?v=a&list=PL1", "https://vimeo.com/2"],
+      { quality: "720p" },
+      { title: "A" },
     );
-
-    expect(items).toHaveLength(2);
-    expect(items.map((item) => item.url)).toEqual([
-      "https://www.youtube.com/watch?v=a",
-      "https://www.youtube.com/watch?v=b",
+    expect(rejected).toEqual([]);
+    expect(items).toEqual([
+      {
+        url: "https://www.youtube.com/watch?v=a&list=PL1",
+        options: { quality: "720p" },
+        metadata: { title: "A" },
+      },
+      { url: "https://vimeo.com/2", options: { quality: "720p" }, metadata: undefined },
     ]);
-    for (const item of items) {
-      expect(item.options?.playlist).toBe(false);
-      expect(item.options?.quality).toBe("720p");
-      expect(item.options?.output_subdir).toBe("Road trip");
-    }
-    expect(items[1]?.metadata?.title).toBe("Second");
   });
 
-  it("keeps the configured folder when the playlist has no title", () => {
-    const items = playlistItems(
-      { title: "  ", entries: [entry("a", "A")] },
-      { output_subdir: null },
+  it("refuses whole playlists and channels instead of downloading every video", () => {
+    const { items, rejected } = downloadItems(
+      ["https://www.youtube.com/playlist?list=PL1", "https://www.youtube.com/@creator/videos"],
+      undefined,
+      undefined,
     );
-    expect(items[0]?.options?.output_subdir).toBeNull();
+    expect(items).toEqual([]);
+    expect(rejected).toEqual([
+      `https://www.youtube.com/playlist?list=PL1: ${LIST_LINK_ERROR}`,
+      `https://www.youtube.com/@creator/videos: ${LIST_LINK_ERROR}`,
+    ]);
   });
 });

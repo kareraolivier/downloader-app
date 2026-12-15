@@ -12,12 +12,12 @@ use std::time::{Duration, SystemTime};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 
-use crate::models::{AppSettings, DownloadOptions, PlaylistExpansion, Quality, VideoInfo};
+use crate::models::{AppSettings, DownloadOptions, Quality, VideoInfo};
 
 use super::binaries::{self, CapturedOutput};
 use super::error::{AppError, AppResult};
 use super::progress::{FINAL_PATH_MARKER, PROGRESS_MARKER};
-use super::security;
+use super::{security, ytdlp_install};
 
 pub const BINARY_NAME: &str = "yt-dlp";
 
@@ -26,8 +26,6 @@ pub const BINARY_NAME: &str = "yt-dlp";
 const ANALYZE_TIMEOUT: Duration = Duration::from_secs(120);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
-/// Flat playlist listing pages through the whole list; big channels take a while.
-const EXPAND_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// First release with `--js-runtimes` and `--remote-components`. Passing them to
 /// anything older aborts yt-dlp with "no such option".
@@ -41,14 +39,37 @@ type VersionStamp = (Option<SystemTime>, String);
 static VERSION_CACHE: Lazy<Mutex<HashMap<PathBuf, VersionStamp>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
+/// Held while probing a version, so jobs starting together share one probe
+/// instead of each launching yt-dlp.
+static VERSION_PROBE: Mutex<()> = Mutex::new(());
+
 /// Network timeouts and retry counts shared by analysis and downloads.
 const SOCKET_TIMEOUT_SECS: &str = "30";
 const RETRIES: &str = "3";
 const FRAGMENT_RETRIES: &str = "10";
 
-/// Locates the yt-dlp executable, preferring the path configured in settings.
+/// Locates the yt-dlp executable: the path configured in settings, then the
+/// app's own unpacked build, then the single-file copy or one on `PATH`.
 pub fn resolve_binary(settings: &AppSettings) -> AppResult<PathBuf> {
+    let configured = settings
+        .ytdlp_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    if configured.is_none() {
+        if let Some(unpacked) = ytdlp_install::unpacked_binary() {
+            return Ok(unpacked);
+        }
+    }
     binaries::resolve_executable(settings.ytdlp_path.as_deref(), BINARY_NAME)
+}
+
+/// Probes the yt-dlp in use ahead of time, so the first analysis or download
+/// after launch does not wait for `yt-dlp --version`.
+pub fn warm_up(settings: &AppSettings) {
+    if let Ok(binary) = resolve_binary(settings) {
+        let _ = cached_version(&binary);
+    }
 }
 
 /// Returns the yt-dlp version string, e.g. `2026.07.04`.
@@ -63,10 +84,20 @@ pub fn version(binary: &Path) -> AppResult<String> {
 /// [`version`], cached until the binary changes on disk.
 pub fn cached_version(binary: &Path) -> Option<String> {
     let modified = std::fs::metadata(binary).and_then(|m| m.modified()).ok();
-    if let Some((stamp, version)) = VERSION_CACHE.lock().get(binary) {
-        if *stamp == modified {
-            return Some(version.clone());
-        }
+    let lookup = || {
+        VERSION_CACHE
+            .lock()
+            .get(binary)
+            .filter(|(stamp, _)| *stamp == modified)
+            .map(|(_, version)| version.clone())
+    };
+    if let Some(version) = lookup() {
+        return Some(version);
+    }
+    let _probing = VERSION_PROBE.lock();
+    // Another thread may have probed while this one waited.
+    if let Some(version) = lookup() {
+        return Some(version);
     }
     let version = version(binary).ok()?;
     VERSION_CACHE
@@ -179,15 +210,6 @@ pub fn analyze_url(url: &str, settings: &AppSettings) -> AppResult<VideoInfo> {
     let env_args = environment_args(&binary);
     let args = build_analyze_args(validated.as_str(), settings, &env_args);
 
-    // A link to a video inside a list (`watch?v=…&list=…`) analyzes as the single
-    // video; list it in parallel so the whole playlist can be offered.
-    let wants_listing = has_list_param(&validated);
-    let listing = wants_listing.then(|| {
-        let url = validated.to_string();
-        let settings = settings.clone();
-        std::thread::spawn(move || expand_playlist(&url, &settings))
-    });
-
     let output = binaries::run_capture(&binary, &args, ANALYZE_TIMEOUT)?;
     if !output.success() {
         return Err(AppError::YtDlp(clean_ytdlp_error(&output)));
@@ -216,59 +238,7 @@ pub fn analyze_url(url: &str, settings: &AppSettings) -> AppResult<VideoInfo> {
         info.webpage_url = validated.to_string();
     }
 
-    let expansion = match listing {
-        Some(handle) => handle.join().ok().and_then(Result::ok),
-        // A playlist URL analyzed as a playlist: list every entry now.
-        None if info.playlist_count.is_some() => expand_playlist(validated.as_str(), settings).ok(),
-        None => None,
-    };
-    if let Some(expansion) = expansion.filter(|e| !e.entries.is_empty()) {
-        info.playlist_count = Some(expansion.entries.len() as u64);
-        if expansion.title.is_some() {
-            info.playlist_title = expansion.title;
-        }
-        info.playlist_entries = expansion.entries;
-    }
     Ok(info)
-}
-
-/// True for URLs carrying a `list=` query parameter (YouTube and friends).
-fn has_list_param(url: &url::Url) -> bool {
-    url.query_pairs()
-        .any(|(key, value)| key == "list" && !value.trim().is_empty())
-}
-
-/// Builds the argument vector for a flat playlist listing.
-pub fn build_expand_args(url: &str, settings: &AppSettings, env_args: &[String]) -> Vec<String> {
-    let mut args = common_args(settings);
-    args.extend_from_slice(env_args);
-    args.extend([
-        "-J".to_string(),
-        "--flat-playlist".to_string(),
-        "--yes-playlist".to_string(),
-        "--no-warnings".to_string(),
-        "--no-progress".to_string(),
-        "--".to_string(),
-        url.to_string(),
-    ]);
-    args
-}
-
-/// Lists every video of a playlist without resolving each one, so the list can
-/// be queued as individual downloads. Not-a-playlist URLs yield no entries.
-pub fn expand_playlist(url: &str, settings: &AppSettings) -> AppResult<PlaylistExpansion> {
-    let validated = security::validate_url(url)?;
-    let binary = resolve_binary(settings)?;
-    let env_args = environment_args(&binary);
-    let args = build_expand_args(validated.as_str(), settings, &env_args);
-
-    let output = binaries::run_capture(&binary, &args, EXPAND_TIMEOUT)?;
-    if !output.success() {
-        return Err(AppError::YtDlp(clean_ytdlp_error(&output)));
-    }
-    let value: serde_json::Value = serde_json::from_str(output.stdout.trim())
-        .map_err(|_| AppError::Parse("yt-dlp playlist output was not valid JSON".to_string()))?;
-    Ok(PlaylistExpansion::from_flat_json(&value))
 }
 
 /// Turns raw yt-dlp stderr into a single user-facing sentence.
@@ -446,11 +416,8 @@ pub fn build_download_args(input: &DownloadArgsInput<'_>) -> Vec<String> {
         ),
     });
 
-    if options.playlist {
-        args.push("--yes-playlist".to_string());
-    } else {
-        args.push("--no-playlist".to_string());
-    }
+    // Only ever the linked video, never the list it belongs to.
+    args.push("--no-playlist".to_string());
 
     if *resume {
         args.push("--continue".to_string());
@@ -864,11 +831,6 @@ mod tests {
             Some("node:/usr/bin/node")
         );
         assert_eq!(args.last().unwrap(), "https://example.com/a");
-
-        let args = build_expand_args("https://example.com/p", &settings, &env);
-        assert!(args.contains(&"--flat-playlist".to_string()));
-        assert!(args.contains(&"--yes-playlist".to_string()));
-        assert_eq!(args.last().unwrap(), "https://example.com/p");
     }
 
     #[test]
@@ -890,15 +852,5 @@ mod tests {
             env_args: &[],
         });
         assert_eq!(find_value(&args, "-f"), Some("b[height<=720]/b"));
-    }
-
-    #[test]
-    fn detects_list_query_parameter() {
-        let with = url::Url::parse("https://www.youtube.com/watch?v=abc&list=PL123").unwrap();
-        let empty = url::Url::parse("https://www.youtube.com/watch?v=abc&list=").unwrap();
-        let without = url::Url::parse("https://www.youtube.com/watch?v=abc").unwrap();
-        assert!(has_list_param(&with));
-        assert!(!has_list_param(&empty));
-        assert!(!has_list_param(&without));
     }
 }

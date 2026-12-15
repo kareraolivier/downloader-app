@@ -322,7 +322,7 @@ export function SettingsPage() {
             />
             <p className="text-xs text-muted-foreground">
               {unlimited
-                ? "Every queued download starts at once, including each video of a playlist."
+                ? "Every queued download starts at once."
                 : "Downloads beyond this number wait in the queue."}
             </p>
           </div>

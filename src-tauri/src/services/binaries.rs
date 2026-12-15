@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use once_cell::sync::OnceCell;
@@ -172,6 +172,15 @@ pub fn command(program: &Path) -> Command {
         cmd.env("PATH", path);
     }
 
+    // Each child leads its own process group so [`kill_tree`] can stop
+    // everything it started: the real yt-dlp behind a PyInstaller launcher,
+    // and the ffmpeg it runs for merging.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -180,6 +189,42 @@ pub fn command(program: &Path) -> Command {
     }
 
     cmd
+}
+
+/// Kills `child` and every process it started.
+///
+/// Killing only the direct child is not enough: a one-file yt-dlp build is a
+/// launcher whose real work happens in a child process, and yt-dlp hands
+/// merging and HLS downloads to ffmpeg. Those survive their parent, keep
+/// downloading, and hold the output pipes open so the job never finishes.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // [`command`] made the child a process group leader, so its pid is
+        // the group id. Only signal it while the child is unreaped: after
+        // `wait` the id could belong to an unrelated process.
+        if matches!(child.try_wait(), Ok(None)) {
+            if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+                // SAFETY: `kill` has no memory-safety requirements; a negative
+                // pid addresses the process group.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if matches!(child.try_wait(), Ok(None)) {
+            // `/T` ends the whole tree; `/F` does not wait for it to agree.
+            let _ = command(Path::new("taskkill"))
+                .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                .output();
+        }
+    }
+
+    let _ = child.kill();
 }
 
 /// Resolves an executable: an explicit user-configured path wins, then the
@@ -275,7 +320,7 @@ pub fn run_capture(
             Some(status) => break status,
             None => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
+                    kill_tree(&mut child);
                     let _ = child.wait();
                     return Err(AppError::other(format!(
                         "{} timed out after {}s",
@@ -351,5 +396,38 @@ mod tests {
         );
         assert_eq!(last_meaningful_line("WARNING: only a warning\n"), None);
         assert_eq!(last_meaningful_line("   \n\n"), None);
+    }
+
+    /// The cancel bug: killing a launcher left the process doing the real work
+    /// running, holding the output pipe open.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_stops_grandchildren_and_closes_pipes() {
+        use std::io::BufRead;
+
+        // Like a PyInstaller launcher: the shell starts a worker and waits.
+        let mut child = command(Path::new("/bin/sh"))
+            .args(["-c", "sleep 300 & echo $!; wait"])
+            .spawn()
+            .unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let worker: libc::pid_t = line.trim().parse().unwrap();
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = |pid: libc::pid_t| unsafe { libc::kill(pid, 0) } == 0;
+        assert!(alive(worker));
+
+        kill_tree(&mut child);
+        let _ = child.wait();
+
+        // The worker is gone, so the pipe reaches EOF instead of hanging.
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(worker) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(worker), "worker {worker} survived kill_tree");
     }
 }

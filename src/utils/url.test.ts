@@ -5,7 +5,7 @@ import {
   hostnameOf,
   isKnownHost,
   isValidUrl,
-  looksLikePlaylist,
+  isYouTubeListLink,
   normalizeUrl,
   parseBatchInput,
   siteLabel,
@@ -100,16 +100,21 @@ describe("parseBatchInput", () => {
   });
 });
 
-describe("looksLikePlaylist", () => {
-  it("detects list parameters and playlist-ish paths", () => {
-    expect(looksLikePlaylist("https://youtube.com/watch?v=a&list=PL123")).toBe(true);
-    expect(looksLikePlaylist("https://youtube.com/playlist?list=PL123")).toBe(true);
-    expect(looksLikePlaylist("https://soundcloud.com/artist/sets/album")).toBe(true);
-    expect(looksLikePlaylist("https://tiktok.com/@creator")).toBe(true);
+describe("isYouTubeListLink", () => {
+  it("detects whole playlists and channels", () => {
+    expect(isYouTubeListLink("https://www.youtube.com/playlist?list=PL123")).toBe(true);
+    expect(isYouTubeListLink("https://music.youtube.com/playlist?list=PL123")).toBe(true);
+    expect(isYouTubeListLink("https://www.youtube.com/@creator")).toBe(true);
+    expect(isYouTubeListLink("https://www.youtube.com/@creator/videos")).toBe(true);
+    expect(isYouTubeListLink("https://m.youtube.com/channel/UC123/shorts")).toBe(true);
   });
 
-  it("leaves single videos alone", () => {
-    expect(looksLikePlaylist("https://youtube.com/watch?v=a")).toBe(false);
-    expect(looksLikePlaylist("nonsense")).toBe(false);
+  it("treats single videos as single videos, even inside a playlist", () => {
+    expect(isYouTubeListLink("https://www.youtube.com/watch?v=a&list=PL123")).toBe(false);
+    expect(isYouTubeListLink("https://www.youtube.com/watch?v=a")).toBe(false);
+    expect(isYouTubeListLink("https://youtu.be/a?list=PL123")).toBe(false);
+    expect(isYouTubeListLink("https://www.youtube.com/shorts/abc")).toBe(false);
+    expect(isYouTubeListLink("https://www.tiktok.com/@creator/video/1")).toBe(false);
+    expect(isYouTubeListLink("nonsense")).toBe(false);
   });
 });

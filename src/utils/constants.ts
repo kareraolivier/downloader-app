@@ -25,7 +25,6 @@ export const FILENAME_TEMPLATE_PRESETS: Array<{ label: string; value: string }> 
   { label: "Uploader – Title", value: "%(uploader)s - %(title)s.%(ext)s" },
   { label: "Date – Title", value: "%(upload_date)s - %(title)s.%(ext)s" },
   { label: "Uploader folder / Title", value: "%(uploader)s/%(title)s.%(ext)s" },
-  { label: "Playlist index – Title", value: "%(playlist_index)02d - %(title)s.%(ext)s" },
   { label: "Title [id]", value: "%(title)s [%(id)s].%(ext)s" },
 ];
 
